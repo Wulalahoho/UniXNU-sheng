@@ -142,7 +142,7 @@ jobs:
       - name: Check out core sources
         uses: actions/checkout@v4
         with:
-          repository: UniXNU/UniXNU
+          repository: Wulalahoho/UniXNU
           ref: ${{ steps.refs.outputs.core_ref }}
           path: UniXNU
           submodules: recursive
