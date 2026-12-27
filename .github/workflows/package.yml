@@ -296,6 +296,11 @@ jobs:
         id: data-cache
         if: steps.refs.outputs.uses_seed == 'true'
         with:
+          # This fork's known-good original Data seed (hash 1df11b1e…) was
+          # cached by the previous successful sheng macOS lab build on main.
+          # Reuse that read-only seed instead of creating or replacing Data.
+          restore-keys: |
+            sheng-macos27-nativemetal-v2-16k-macOS-
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
