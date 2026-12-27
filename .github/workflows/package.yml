@@ -192,6 +192,8 @@ jobs:
 
       - name: sheng pen host tests
         working-directory: device
+        env:
+          SHENG_PEN_ENABLED: "1"
         run: |
           python3 scripts/check-sheng-pen-host.py
 

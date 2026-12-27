@@ -7,6 +7,7 @@
   - Python syntax check on scripts/build-gop-legacy-display-27.py
   - Opt-in invariant check (board.toml untouched, TouchWake.h branch intact)
 Model tests only; none touches hardware."""
+import os
 import py_compile
 import shutil
 import subprocess
@@ -80,10 +81,17 @@ with tempfile.TemporaryDirectory() as tmp:
                        cfile=str(tmp_path / 'build_gop.pyc'), doraise=True)
     print('[PASS] py_compile scripts/build-gop-legacy-display-27.py')
 
-# 5. Verify opt-in default-off invariant and TouchWake.h integration
+# 5. Verify the opt-in invariant and TouchWake.h integration.
+#
+# Upstream keeps touch-pen out of board.toml.  This device branch deliberately
+# enables the driver with touch-pen=4, so its runners set SHENG_PEN_ENABLED=1.
+# Only that exact value is accepted; arbitrary or malformed enables still fail.
 board_toml = (ROOT / 'board.toml').read_text(encoding='utf-8')
 if 'touch-pen' in board_toml:
-    raise SystemExit('FAIL: board.toml must remain default-off (no touch-pen boot-arg)')
+    enabled_for_device = os.environ.get('SHENG_PEN_ENABLED') == '1' and '"touch-pen=4"' in board_toml
+    if not enabled_for_device:
+        raise SystemExit('FAIL: board.toml must remain default-off (no touch-pen boot-arg) unless '
+                         'SHENG_PEN_ENABLED=1 and the exact opt-in value is touch-pen=4')
 touch_probe = (PACKAGE / 'TouchProbe.cpp').read_text(encoding='utf-8')
 start = touch_probe.index('if (work & TouchDisplayWake) {')
 branch = touch_probe[start:touch_probe.index('const auto lidAction', start)]
