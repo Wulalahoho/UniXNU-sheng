@@ -36,6 +36,12 @@ constexpr uint64_t pressureLeadNs = 8000000ull;             // 8 ms
 constexpr uint64_t pressureStartWaitNs = 16000000ull;       // 16 ms
 constexpr uint64_t liftConfirmNs = 16000000ull;             // 16 ms
 constexpr uint64_t preAnchorWindowNs = 120000000ull;        // 120 ms capacitive landing pre-anchor window
+constexpr uint64_t preAnchorRecoveryNs = 50000000ull;       // 50 ms rising-edge history before the pre-anchor crossing
+constexpr uint64_t capHistoryWindowNs = 200000000ull;       // 200 ms retained capacitive frame history
+constexpr uint64_t capHistoryMaxGapNs = 25000000ull;        // reject a rising run across a >25 ms frame gap
+constexpr unsigned capHistoryCapacity = 48u;                // 48 frames at 240 Hz = 200 ms
+constexpr int capHistoryJitter = 64;                        // raw-strength jitter tolerated inside a rising run
+constexpr int capHistoryMinRise = 96;                       // minimum peak-to-onset rise for history recovery
 constexpr uint64_t filterResetGapNs = 50000000ull;          // 50 ms gap resets One-Euro filter (zero fly-in)
 constexpr unsigned hoverMissLimit = 2u;
 
@@ -167,6 +173,13 @@ struct BleCadence {
     }
 };
 
+struct CapFrame {
+    uint64_t ns;
+    int x;
+    int y;
+    int strength;
+};
+
 enum class Action : uint8_t {
     None = 0,
     Emit = 1,
@@ -221,6 +234,7 @@ struct StrokeState {
     bool dragLatched = false;
     bool filterValid = false;
     bool preAnchorActive = false;
+    bool preAnchorRefined = false;
     unsigned hoverMisses = 0;
     uint64_t lastCoordNs = 0;
     uint64_t lastFilterNs = 0;
@@ -240,6 +254,9 @@ struct StrokeState {
     int64_t dxFilt_q8 = 0, dyFilt_q8 = 0;
     PressureHistory history;
     BleCadence cadence;
+    CapFrame capFrames[capHistoryCapacity] = {};
+    unsigned capNext = 0;
+    unsigned capCount = 0;
 
     void clearFilter() {
         filterValid = false;
@@ -252,10 +269,82 @@ struct StrokeState {
 
     void clearPreAnchor() {
         preAnchorActive = false;
+        preAnchorRefined = false;
         preAnchorNs = 0;
         preAnchorX = 0;
         preAnchorY = 0;
         preAnchorPeakStr = 0;
+    }
+
+    void clearCapHistory() {
+        capNext = 0;
+        capCount = 0;
+    }
+
+    void recordCapFrame(uint64_t nowNs, int x, int y, int strength) {
+        capFrames[capNext] = {nowNs, x, y, strength};
+        capNext = (capNext + 1u) % capHistoryCapacity;
+        if (capCount < capHistoryCapacity) ++capCount;
+    }
+
+    const CapFrame &capFrameAgo(unsigned age) const {
+        const unsigned index =
+            (capNext + capHistoryCapacity - 1u - (age % capHistoryCapacity)) % capHistoryCapacity;
+        return capFrames[index];
+    }
+
+    // When tap_slop=0, a fast/light contact can cross preAnchorStr only after
+    // several frames have already entered the glass. BLE pressure arrives later
+    // and may use this helper to walk back along one contiguous rising run.
+    // The run is bounded to preAnchorRecoveryNs and never lowers tipStrengthMin.
+    void refinePreAnchorFromCapHistory(uint64_t nowNs, const Config &cfg) {
+        if (preAnchorRefined || !preAnchorActive || cfg.tapSlopRaw != 0u ||
+            cfg.preAnchorStr == 0u || cfg.tipStrengthMin == 0u || capCount == 0u) {
+            return;
+        }
+        const uint64_t crossingNs = preAnchorNs;
+        unsigned peakAge = 0u;
+        int peakStrength = 0;
+        uint64_t peakNs = 0ull;
+        for (unsigned age = 0u; age < capCount; ++age) {
+            const CapFrame &frame = capFrameAgo(age);
+            if (nowNs < frame.ns || nowNs - frame.ns > capHistoryWindowNs) break;
+            if (frame.strength > peakStrength) {
+                peakStrength = frame.strength;
+                peakAge = age;
+                peakNs = frame.ns;
+            }
+        }
+        if (peakStrength < static_cast<int>(cfg.tipStrengthMin)) {
+            return;
+        }
+
+        const int floor = cfg.preAnchorStr > static_cast<uint32_t>(capHistoryJitter)
+            ? static_cast<int>(cfg.preAnchorStr) - capHistoryJitter
+            : static_cast<int>(cfg.preAnchorStr / 2u);
+        const CapFrame &peak = capFrameAgo(peakAge);
+        CapFrame selected = peak;
+        int newerStrength = peak.strength;
+        uint64_t newerNs = peakNs;
+        for (unsigned age = peakAge + 1u; age < capCount; ++age) {
+            const CapFrame &frame = capFrameAgo(age);
+            if (newerNs < frame.ns || newerNs - frame.ns > capHistoryMaxGapNs) break;
+            if (crossingNs > frame.ns && crossingNs - frame.ns > preAnchorRecoveryNs) break;
+            if (frame.strength < floor) break;
+            if (frame.strength > newerStrength + capHistoryJitter) break;
+            selected = frame;
+            newerStrength = frame.strength;
+            newerNs = frame.ns;
+        }
+        if (peak.strength - selected.strength < capHistoryMinRise ||
+            selected.ns >= crossingNs) {
+            return;
+        }
+        preAnchorX = selected.x;
+        preAnchorY = selected.y;
+        preAnchorNs = selected.ns;
+        preAnchorPeakStr = peak.strength;
+        preAnchorRefined = true;
     }
 
     // Pure-integer Q8/Q16 One-Euro adaptive filter (-mgeneral-regs-only safe).
@@ -385,6 +474,7 @@ struct StrokeState {
 
         // Capacitive glass-contact pre-anchor (bridges 0..105 ms BLE arrival lag).
         if (!tipDown) {
+            recordCapFrame(nowNs, fx, fy, tipStrength);
             if (cfg.preAnchorStr == 0u ||
                 (preAnchorActive && (nowNs < preAnchorNs || nowNs - preAnchorNs > preAnchorWindowNs))) {
                 clearPreAnchor();
@@ -422,6 +512,10 @@ struct StrokeState {
             } else if (!curOk && preOk) {
                 lateBleOnset = true;
             }
+        }
+
+        if (!tipDown && pressure > 0u && preAnchorActive) {
+            refinePreAnchorFromCapHistory(nowNs, cfg);
         }
 
         // Track contact peak strength & 2-frame fast-lift on capacitive plunge.
@@ -467,12 +561,14 @@ struct StrokeState {
             contactPeakStrength = 0;
             lowStrengthStreak = 0u;
             clearPreAnchor();
+            clearCapHistory();
             lastX = liftX;
             lastY = liftY;
             lastTx = lastContactTx;
             lastTy = lastContactTy;
         } else if (nextTipDown) {
-            if (!tipDown) {
+            const bool landingContact = !tipDown;
+            if (landingContact) {
                 const int landX = preAnchorActive ? preAnchorX : fx;
                 const int landY = preAnchorActive ? preAnchorY : fy;
                 const int landPeak = preAnchorActive
@@ -495,8 +591,8 @@ struct StrokeState {
                     dragLatched = false;
                 }
             }
-            const int emitX = dragLatched ? anchorX : fx;
-            const int emitY = dragLatched ? anchorY : fy;
+            const int emitX = (landingContact || dragLatched) ? anchorX : fx;
+            const int emitY = (landingContact || dragLatched) ? anchorY : fy;
             tipDown = true;
             lastContactX = emitX;
             lastContactY = emitY;
@@ -563,6 +659,7 @@ struct StrokeState {
             contactPeakStrength = 0;
             lowStrengthStreak = 0u;
             clearPreAnchor();
+            clearCapHistory();
             lastX = liftX;
             lastY = liftY;
             lastTx = lastContactTx;
@@ -636,6 +733,7 @@ struct StrokeState {
         hoverMisses = 0;
         clearFilter();
         clearPreAnchor();
+        clearCapHistory();
         return out;
     }
 
@@ -656,6 +754,7 @@ struct StrokeState {
         lowStrengthStreak = 0u;
         clearFilter();
         clearPreAnchor();
+        clearCapHistory();
         history.reset();
         cadence.reset();
     }

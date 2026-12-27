@@ -190,6 +190,11 @@ jobs:
           path: uefi-sheng
           submodules: false
 
+      - name: sheng pen host tests
+        working-directory: device
+        run: |
+          python3 scripts/check-sheng-pen-host.py
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

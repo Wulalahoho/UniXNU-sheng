@@ -477,6 +477,70 @@ static void test_pen_stroke_one_euro_and_pre_anchor() {
     printf("[PASS] test_pen_stroke_one_euro_and_pre_anchor\n");
 }
 
+static void test_pen_fast_retouch_recovery() {
+    constexpr uint64_t ms = 1000000ull;
+    penStroke::Config cfg = {};
+    cfg.tapSlopRaw = 0u;
+    cfg.preAnchorStr = 600u;
+    cfg.tipStrengthMin = 700u;
+    cfg.liftStrengthDropPct = 40u;
+    cfg.filtMinMHz = 0u;
+
+    // 1. Light/fast landing: the pre-anchor threshold is crossed one frame
+    // after the capacitive rising edge began. With tap_slop=0, the late BLE
+    // pressure must recover the earlier frame instead of starting at the
+    // threshold-crossing coordinate.
+    penStroke::StrokeState st = {};
+    st.onFrame(100 * ms, 10000, 10000, 0, 0, 0, 98 * ms, true, 300, cfg);
+    st.onFrame(104 * ms, 10050, 10000, 0, 0, 0, 102 * ms, true, 480, cfg);
+    st.onFrame(108 * ms, 10120, 10000, 0, 0, 0, 106 * ms, true, 540, cfg);
+    auto o = st.onFrame(112 * ms, 10200, 10000, 0, 0, 0, 110 * ms, true, 600, cfg);
+    assert(st.preAnchorActive && !o.tipDown);
+    st.onFrame(116 * ms, 10300, 10000, 0, 0, 0, 114 * ms, true, 650, cfg);
+    o = st.onFrame(120 * ms, 10400, 10000, 0, 0, 1800, 118 * ms, true, 720, cfg);
+    assert(o.tipDown && o.pressure == 1800);
+    assert(o.x == 10120 && o.y == 10000);
+
+    // 2. Quick lift followed by immediate re-touch: the previous stroke's
+    // late BLE zero report must not erase the new stroke's recovered onset.
+    st.resetAll();
+    st.onFrame(500 * ms, 15000, 10000, 0, 0, 1800, 498 * ms, true, 1150, cfg);
+    st.onFrame(504 * ms, 15020, 10000, 0, 0, 1800, 502 * ms, true, 1200, cfg);
+    st.onFrame(508 * ms, 15040, 10000, 0, 0, 1800, 506 * ms, true, 450, cfg);
+    o = st.onFrame(512 * ms, 15060, 10000, 0, 0, 1800, 506 * ms, true, 350, cfg);
+    assert(!o.tipDown && o.lifting);
+    assert(st.capCount == 0u);
+
+    // Previous lift's zero report arrives while the next contact is rising.
+    o = st.onFrame(520 * ms, 20000, 10000, 0, 0, 0, 518 * ms, true, 260, cfg);
+    assert(!o.tipDown && !st.preAnchorActive);
+    st.onFrame(524 * ms, 20050, 10000, 0, 0, 0, 522 * ms, true, 480, cfg);
+    st.onFrame(528 * ms, 20120, 10000, 0, 0, 0, 526 * ms, true, 540, cfg);
+    o = st.onFrame(532 * ms, 20200, 10000, 0, 0, 0, 530 * ms, true, 600, cfg);
+    assert(st.preAnchorActive && !o.tipDown);
+    st.onFrame(536 * ms, 20300, 10000, 0, 0, 0, 534 * ms, true, 650, cfg);
+    o = st.onFrame(540 * ms, 20400, 10000, 0, 0, 1700, 538 * ms, true, 720, cfg);
+    assert(o.tipDown && o.pressure == 1700);
+    assert(o.x == 20120 && o.y == 10000);
+
+    // 3. Hover noise below preAnchorStr still cannot create contact.
+    st.resetAll();
+    o = st.onFrame(800 * ms, 10000, 10000, 0, 0, 0, 798 * ms, true, 420, cfg);
+    o = st.onFrame(804 * ms, 10020, 10000, 0, 0, 0, 802 * ms, true, 560, cfg);
+    o = st.onFrame(808 * ms, 10040, 10000, 0, 0, 0, 806 * ms, true, 590, cfg);
+    assert(!o.tipDown && o.pressure == 0u && !st.preAnchorActive);
+
+    // 4. tapSlopRaw > 0 retains the legacy intentional-swipe anchor slide.
+    st.resetAll();
+    penStroke::Config slopCfg = cfg;
+    slopCfg.tapSlopRaw = 90u;
+    st.onFrame(1000 * ms, 10000, 10000, 0, 0, 0, 998 * ms, true, 1150, slopCfg);
+    st.onFrame(1012 * ms, 10200, 10000, 0, 0, 0, 1010 * ms, true, 1180, slopCfg);
+    assert(st.preAnchorX == 10200);
+
+    printf("[PASS] test_pen_fast_retouch_recovery\n");
+}
+
 static void make_glink_reply(uint8_t out[24], uint32_t prop, uint32_t val, int32_t result) {
     pen_power_put(out + 0, 32778u);
     pen_power_put(out + 4, 1u);
@@ -551,7 +615,8 @@ int main() {
     test_pen_stroke_state_machine();
     test_pen_stroke_hysteresis_and_fast_lift();
     test_pen_stroke_one_euro_and_pre_anchor();
+    test_pen_fast_retouch_recovery();
     test_sheng_pen_power();
-    printf("ALL SHENG PEN KERNEL HOST TESTS PASSED (7/7)\n");
+    printf("ALL SHENG PEN KERNEL HOST TESTS PASSED (8/8)\n");
     return 0;
 }
