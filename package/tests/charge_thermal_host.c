@@ -513,6 +513,73 @@ static void test_user_charge_and_thermal_policy(void) {
     CHECK(st.policy_mode == SHENG_CT_POLICY_PERF && out.fcc_ua == 15000000u);
 }
 
+static void test_manual_charge_policy_lease(void) {
+    ShengChargeThermal st;
+    ShengCtInput in = {};
+    ShengCtOutput out = {};
+    sheng_ct_init(&st);
+    in.external = 1u;
+    in.dt_ms = 2000u;
+    in.max_level = 15u;
+    in.battery_mc = 40000;
+    in.quiet_mc = in.cpu_mc = in.wifi_mc = in.charger0_mc = 30000;
+    in.usb_mc = SHENG_CT_TEMP_NONE;
+    in.user_fcc_cap_ua = 15000000u;
+    in.thermal_mode = SHENG_CT_POLICY_MANUAL;
+    in.manual_heartbeat = 1u;
+
+    /* A fresh heartbeat arms the user-space-controlled FCC ceiling. */
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_MANUAL && out.fcc_ua == 15000000u);
+    CHECK(out.manual_timed_out == 0u && out.write_due == 1u);
+
+    /* Up to five unchanged polls are tolerated; the sixth step expires the lease. */
+    for (unsigned i = 1u; i < SHENG_CT_MANUAL_TIMEOUT_TICKS; ++i) {
+        sheng_ct_step(&st, &in, &out);
+        CHECK(st.policy_mode == SHENG_CT_POLICY_MANUAL && out.fcc_ua == 15000000u);
+        CHECK(out.manual_timed_out == 0u);
+    }
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_STOCK && st.manual_timed_out == 1u);
+    CHECK(out.manual_timed_out == 1u);
+
+    /* A changed token immediately resumes the manual policy. */
+    in.manual_heartbeat = 2u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_MANUAL && st.manual_timed_out == 0u);
+    CHECK(out.fcc_ua == 15000000u && out.write_due == 1u);
+
+    /* Manual mode never allows an unset FCC target to bypass the stock tables. */
+    in.user_fcc_cap_ua = 0u;
+    in.manual_heartbeat = 3u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_STOCK && st.manual_timed_out == 1u);
+    CHECK(out.manual_timed_out == 1u);
+
+    in.user_fcc_cap_ua = 18000000u;
+    in.manual_heartbeat = 4u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_MANUAL && out.fcc_ua == 18000000u);
+
+    /* Hard JEITA safety remains in front of a live manual lease. */
+    in.battery_mc = 46000;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_MANUAL && out.jeita_tier == 2u);
+    CHECK(out.fcc_ua == 500000u && out.manual_timed_out == 0u);
+
+    /* Zero heartbeat is never a valid lease; leaving manual clears the timeout flag. */
+    sheng_ct_init(&st);
+    in.battery_mc = 30000;
+    in.manual_heartbeat = 0u;
+    in.user_fcc_cap_ua = 15000000u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_STOCK && out.manual_timed_out == 1u);
+    in.thermal_mode = SHENG_CT_POLICY_STOCK;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_STOCK && st.manual_timed_out == 0u);
+    CHECK(out.manual_timed_out == 0u);
+}
+
 static void test_input_current_override(void) {
     ShengBattmgr b;
     uint8_t req[SHENG_BATTMGR_REQUEST_BYTES];
@@ -586,6 +653,7 @@ int main(void) {
     test_sic_bat_pid_all_profiles_and_jeita();
     test_battmgr_op_battery_set();
     test_user_charge_and_thermal_policy();
+    test_manual_charge_policy_lease();
     test_input_current_override();
     test_thermal_bypass_v2();
     printf("PASS %u charge-thermal checks\n", g_checks);

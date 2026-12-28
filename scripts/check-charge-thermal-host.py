@@ -24,8 +24,10 @@ REQUIRED_BATTERY_TOKENS = (
     'sheng_battmgr_set_input_limit_ua',
     'in.user_fcc_cap_ua',
     'in.thermal_mode',
+    'in.manual_heartbeat',
     'chargeThermal.policy_mode',
     'chargeThermal.charger_hot',
+    'chargeThermal.manual_timed_out',
     'bm.input_limit_in_flight != 0u',
     'sheng_battery_thermal_bypass_step_v2',
     'charge-thermal',
@@ -44,7 +46,8 @@ if missing:
 diag_src = (PACKAGE / 'BootDiagExport.c').read_text()
 if 'native_charge_thermal_stats' not in diag_src or 'charger-thermal:' not in diag_src:
     raise SystemExit('FAIL charge-thermal contract: missing charger-thermal export in BootDiagExport.c')
-for sysctl_name in ('unixnu_charge_speed', 'unixnu_input_limit', 'unixnu_thermal_policy'):
+for sysctl_name in ('unixnu_charge_speed', 'unixnu_input_limit', 'unixnu_thermal_policy',
+                    'unixnu_charge_heartbeat'):
     if f'OID_AUTO, {sysctl_name}, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED' not in diag_src:
         raise SystemExit(f'FAIL charge-thermal contract: missing root-only {sysctl_name} sysctl')
 

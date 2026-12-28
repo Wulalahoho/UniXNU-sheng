@@ -63,6 +63,10 @@ SHENG_PM_ENUM {
     SHENG_THERMAL_POLICY_STOCK  = 0u,
     SHENG_THERMAL_POLICY_RELAX  = 1u,
     SHENG_THERMAL_POLICY_PERF   = 2u,
+    // User-space owns the FCC setpoint and must advance
+    // kern.unixnu_charge_heartbeat. The kernel falls back to STOCK when the
+    // lease expires; pack/USB/charger hard backstops always remain active.
+    SHENG_THERMAL_POLICY_MANUAL = 3u,
     SHENG_THERMAL_POLICY_RELAX_OFFSET_MC = 3000,
     // KTZ8866 exponential mode: 1.003040572^(-54) ~= 0.8487 (~85% physical nits).
     // Floor matches SharkyWoA Adreno740-KMD g_PctToDbv[0] = 100 (dim-readable, never off).
@@ -87,6 +91,7 @@ extern volatile uint32_t sheng_charge_limit_pct SHENG_PM_WEAK;
 extern volatile uint32_t sheng_charge_speed_cap_ma SHENG_PM_WEAK;
 extern volatile uint32_t sheng_charge_input_limit_ma SHENG_PM_WEAK;
 extern volatile uint32_t sheng_charge_thermal_policy SHENG_PM_WEAK;
+extern volatile uint32_t sheng_charge_manual_heartbeat SHENG_PM_WEAK;
 extern volatile uint32_t sheng_kb_backlight_level SHENG_PM_WEAK;
 extern volatile uint32_t sheng_led_mode SHENG_PM_WEAK;
 // [0] stage (1 probing, 2 registered, -1 no root domain, -2 thread fail), [1] PMSetting callbacks,
@@ -148,7 +153,7 @@ static inline bool sheng_power_charge_speed_valid(uint32_t ma)
 
 static inline bool sheng_power_charge_thermal_policy_valid(uint32_t policy)
 {
-    return policy <= SHENG_THERMAL_POLICY_PERF;
+    return policy <= SHENG_THERMAL_POLICY_MANUAL;
 }
 
 static inline bool sheng_power_input_limit_valid(uint32_t ma)
@@ -222,6 +227,13 @@ static inline uint32_t sheng_power_read_charge_thermal_policy(void)
     return SHENG_PM_PRESENT(sheng_charge_thermal_policy)
                ? __atomic_load_n(&sheng_charge_thermal_policy, __ATOMIC_ACQUIRE)
                : SHENG_THERMAL_POLICY_STOCK;
+}
+
+static inline uint32_t sheng_power_read_charge_manual_heartbeat(void)
+{
+    return SHENG_PM_PRESENT(sheng_charge_manual_heartbeat)
+               ? __atomic_load_n(&sheng_charge_manual_heartbeat, __ATOMIC_ACQUIRE)
+               : 0u;
 }
 
 static inline uint32_t sheng_power_read_input_limit_ma(void)

@@ -2023,6 +2023,13 @@ reference = "scripts/check-sheng-pen-host.py, scripts/check-charge-thermal-host.
 command = "package workflow host regressions after HyperOS reference update"
 result = "PASS: pen 9/9, charge-thermal 249, power-policy 8441+44, battery 16762, touch diag 100, NVT touch-core self-healing. These suites now run in the package workflow before the image build."
 
+
+[[area.evidence]]
+kind = "host"
+reference = "reports/sheng-power-policy-configuration-design.md"
+command = "python3 scripts/check-charge-thermal-host.py; python3 contrib/sheng-powerd/test_sheng_powerd.py"
+result = "Added SHENG_THERMAL_POLICY_MANUAL with a 5-tick heartbeat lease, zero-target rejection, hard-backstop coverage, and a JSON-curve user-space daemon prototype. PASS 271 charge-thermal checks and 15 policy/config unit tests."
+
 [[area]]
 id = "packaging"
 status = "implemented"

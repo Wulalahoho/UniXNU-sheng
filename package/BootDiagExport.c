@@ -987,9 +987,26 @@ static int unixnu_thermal_policy SYSCTL_HANDLER_ARGS {
   return 0;
 }
 static const char d_thermal_policy[] BDE_DC =
-    "Charging thermal policy (0=stock, 1=relax skin tables by 3C, 2=performance/user FCC ceiling; hardware safety backstops remain)";
+    "Charging thermal policy (0=stock, 1=relax skin tables by 3C, 2=performance/user FCC ceiling, 3=manual user-space lease; hardware safety backstops remain)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_thermal_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_thermal_policy, "I",
             d_thermal_policy);
+
+static int unixnu_charge_heartbeat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_manual_heartbeat) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_manual_heartbeat, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0) return EINVAL;
+  __atomic_store_n(&sheng_charge_manual_heartbeat, (uint32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+static const char d_charge_heartbeat[] BDE_DC =
+    "Write-only-style lease token for thermal_policy=3; increment at least every 2 s. Missing 5 polling ticks falls back to stock; hard safety limits remain";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_heartbeat, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_heartbeat, "I",
+            d_charge_heartbeat);
 
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)

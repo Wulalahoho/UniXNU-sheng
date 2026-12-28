@@ -61,7 +61,8 @@ enum {
 enum {
     SHENG_CT_POLICY_STOCK = 0u, /* Official virtual-skin tables and JEITA/USB backstops. */
     SHENG_CT_POLICY_RELAX = 1u, /* Official tables evaluated 3 C cooler; hard backstops unchanged. */
-    SHENG_CT_POLICY_PERF  = 2u  /* User FCC ceiling, bypassing skin table; hard backstops unchanged. */
+    SHENG_CT_POLICY_PERF  = 2u, /* User FCC ceiling, bypassing skin table; hard backstops unchanged. */
+    SHENG_CT_POLICY_MANUAL = 3u /* User-space FCC setpoint with heartbeat lease; expiry -> STOCK. */
 };
 
 typedef struct {
@@ -97,6 +98,7 @@ typedef struct {
     uint32_t max_level;    /* ADSP BATT_CHG_CTRL_LIM_MAX (clamped to <= 15) */
     uint32_t user_fcc_cap_ua; /* 0 = automatic/policy ceiling, 1..22 A = caller's speed ceiling */
     uint8_t thermal_mode;  /* SHENG_CT_POLICY_* */
+    uint32_t manual_heartbeat; /* changes while the external policy lease is alive */
 } ShengCtInput;
 
 typedef struct {
@@ -118,6 +120,9 @@ typedef struct {
     uint32_t game_exit_ms;
     uint32_t sic_fcc_ua;        /* internal continuous PID output in uA */
     uint32_t applied_fcc_ua;    /* last quantized FCC sent to ADSP */
+    uint32_t manual_hb_seen;    /* last heartbeat value used by the lease */
+    uint8_t manual_miss_ticks;  /* consecutive polls with an unchanged heartbeat */
+    uint8_t manual_timed_out;   /* sticky until a fresh heartbeat or mode change */
     uint8_t applied_level;      /* last thermal level sent to ADSP */
     uint8_t need_reset_send;    /* 1 after disconnect until reset (0, 22A) is emitted */
 } ShengChargeThermal;
@@ -131,7 +136,13 @@ typedef struct {
     uint8_t thermal_level;      /* 0..15 for BATT_CHG_CTRL_LIM (prop 10) */
     uint32_t fcc_ua;            /* 300000..22000000 for BATT_CONSTANT_CURRENT (prop 12) */
     uint8_t write_due;          /* 1 if ADSP properties should be updated */
+    uint8_t manual_timed_out;   /* 1 when manual policy was rejected or its lease expired */
 } ShengCtOutput;
+
+/* Manual mode is refreshed by ShengBattery's 2 s thermal poll. A heartbeat
+ * value must change at least once every five polls (10 s); otherwise the next
+ * step returns to the stock closed-loop policy. */
+enum { SHENG_CT_MANUAL_TIMEOUT_TICKS = 5u };
 
 /* Official sheng [MONITOR-BAT] table (thermal-normal.conf / thermal-chg-only.conf). */
 static const ShengCtMonitorStep kShengCtMonitorBat[SHENG_CT_MONITOR_LEVELS] SHENG_CT_RO_CONST = {
@@ -325,6 +336,7 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
     out->thermal_level = 0u;
     out->fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
     out->write_due = 0u;
+    out->manual_timed_out = 0u;
 
     /* Disconnect: reset internal state and release ADSP back to level=0, FCC=22 A once. */
     if (!in->external) {
@@ -360,12 +372,31 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
         st->glitch_streak = 0u;
     }
 
-    const uint32_t requested_policy = in->thermal_mode <= SHENG_CT_POLICY_PERF
-                                          ? (uint32_t)in->thermal_mode : SHENG_CT_POLICY_STOCK;
     const uint32_t user_cap_ua =
         (in->user_fcc_cap_ua >= SHENG_CT_USER_FCC_MIN_UA &&
          in->user_fcc_cap_ua <= SHENG_CT_USER_FCC_MAX_UA)
             ? in->user_fcc_cap_ua : 0u;
+    uint32_t requested_policy = in->thermal_mode <= SHENG_CT_POLICY_MANUAL
+                                    ? (uint32_t)in->thermal_mode : SHENG_CT_POLICY_STOCK;
+    if (requested_policy == SHENG_CT_POLICY_MANUAL) {
+        if (!in->manual_heartbeat) {
+            st->manual_miss_ticks = SHENG_CT_MANUAL_TIMEOUT_TICKS;
+            st->manual_timed_out = 1u;
+        } else if (in->manual_heartbeat != st->manual_hb_seen) {
+            st->manual_hb_seen = in->manual_heartbeat;
+            st->manual_miss_ticks = 0u;
+            st->manual_timed_out = 0u;
+        } else if (st->manual_miss_ticks < SHENG_CT_MANUAL_TIMEOUT_TICKS) {
+            st->manual_miss_ticks++;
+        }
+        if (st->manual_miss_ticks >= SHENG_CT_MANUAL_TIMEOUT_TICKS) st->manual_timed_out = 1u;
+        if (!user_cap_ua) st->manual_timed_out = 1u;
+        if (st->manual_timed_out) requested_policy = SHENG_CT_POLICY_STOCK;
+    } else {
+        st->manual_miss_ticks = 0u;
+        st->manual_timed_out = 0u;
+    }
+    out->manual_timed_out = st->manual_timed_out;
 
     /* Profile/policy transition resets hysteresis cleanly while retaining current FCC on profile moves. */
     const uint8_t next_profile = sheng_ct_select_profile(st, in);
@@ -382,7 +413,8 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
         st->active = 1u;
     }
 
-    const int performance_mode = st->policy_mode == SHENG_CT_POLICY_PERF;
+    const int direct_fcc_mode = st->policy_mode == SHENG_CT_POLICY_PERF ||
+                                st->policy_mode == SHENG_CT_POLICY_MANUAL;
     int32_t control_mc = st->virtual_mc;
     if (st->policy_mode == SHENG_CT_POLICY_RELAX) {
         control_mc -= SHENG_CT_RELAX_OFFSET_MC;
@@ -390,7 +422,7 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
     }
 
     /* 1. [MONITOR-BAT] -> BATT_CHG_CTRL_LIM (prop 10). */
-    const int mon_idx = performance_mode ? -1 : sheng_ct_hyst_monitor(&st->monitor_flags, control_mc);
+    const int mon_idx = direct_fcc_mode ? -1 : sheng_ct_hyst_monitor(&st->monitor_flags, control_mc);
     uint32_t max_lvl = (in->max_level >= 1u && in->max_level <= SHENG_CT_MAX_THERMAL_LEVEL)
                        ? in->max_level : SHENG_CT_MAX_THERMAL_LEVEL;
     uint32_t level = 0u;
@@ -403,7 +435,7 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
     /* 2. [SIC-BAT] incremental PID -> BATT_CONSTANT_CURRENT (prop 12). */
     uint32_t min_ua = SHENG_CT_FCC_DEFAULT_UA;
     uint32_t max_ua = SHENG_CT_FCC_DEFAULT_UA;
-    if (performance_mode) {
+    if (direct_fcc_mode) {
         st->sic_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
     } else {
         const ShengCtSicStep *sic_table = kShengCtSicNormal;
@@ -471,7 +503,7 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
     }
 
     uint32_t eff_fcc;
-    if (performance_mode) {
+    if (direct_fcc_mode) {
         eff_fcc = user_cap_ua ? user_cap_ua : SHENG_CT_FCC_DEFAULT_UA;
     } else {
         eff_fcc = st->sic_fcc_ua;

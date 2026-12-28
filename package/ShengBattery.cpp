@@ -507,6 +507,7 @@ class ShengBattery : public IOPMPowerSource {
         if (chargeThermal.sensor_fallback) flags |= 1u << 3;
         if (chargeThermal.usb_hot) flags |= 1u << 4;
         if (chargeThermal.charger_hot) flags |= 1u << 5;
+        if (chargeThermal.manual_timed_out) flags |= 1u << 6;
         flags |= ((uint32_t)chargeThermal.profile & 0x3u) << 8;
         flags |= ((uint32_t)chargeThermal.jeita_tier & 0x3u) << 10;
         flags |= ((uint32_t)chargeThermal.applied_level & 0xfu) << 12;
@@ -564,6 +565,7 @@ class ShengBattery : public IOPMPowerSource {
         in.max_level = sheng_battmgr_thermal_level_max(&bm);
         in.user_fcc_cap_ua = sheng_power_read_charge_speed_ma() * 1000u;
         in.thermal_mode = (uint8_t)sheng_power_read_charge_thermal_policy();
+        in.manual_heartbeat = sheng_power_read_charge_manual_heartbeat();
         sheng_battmgr_set_input_limit_ua(&bm, sheng_power_read_input_limit_ma() * 1000u);
 
         if (externalConnected) {

@@ -206,6 +206,7 @@ jobs:
           python3 scripts/check-touch-diag-export-host.py
           python3 scripts/check-aks-diag-export-host.py
           python3 scripts/check-sheng-touch-core-host.py
+          python3 contrib/sheng-powerd/test_sheng_powerd.py
 
       - name: select Xcode
         run: |

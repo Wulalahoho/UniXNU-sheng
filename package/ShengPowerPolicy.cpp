@@ -25,6 +25,7 @@ volatile uint32_t sheng_charge_limit_pct = SHENG_CHARGE_LIMIT_OFF;
 volatile uint32_t sheng_charge_speed_cap_ma = SHENG_CHARGE_SPEED_OFF;
 volatile uint32_t sheng_charge_input_limit_ma = SHENG_INPUT_LIMIT_AUTO_MA;
 volatile uint32_t sheng_charge_thermal_policy = SHENG_THERMAL_POLICY_STOCK;
+volatile uint32_t sheng_charge_manual_heartbeat = 0u;
 volatile uint32_t sheng_kb_backlight_level = 0u;
 volatile uint32_t sheng_led_mode = SHENG_LED_MODE_AUTO;
 volatile int32_t sheng_power_policy_stats[4];
