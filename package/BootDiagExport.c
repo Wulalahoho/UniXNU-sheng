@@ -937,6 +937,60 @@ static const char d_charge_limit[] BDE_DC = "Opt-in battery charge limit percent
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_limit, "I",
             d_charge_limit);
 
+static int unixnu_charge_speed SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_speed_cap_ma) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_speed_cap_ma, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_charge_speed_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_charge_speed_cap_ma, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_charge_limit_refresh) sheng_battery_charge_limit_refresh();
+  return 0;
+}
+static const char d_charge_speed[] BDE_DC =
+    "Charging FCC ceiling in mA (0=automatic, 1000..22000); stock/relaxed policies cap automatically, performance uses it as target ceiling";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_speed, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_speed, "I",
+            d_charge_speed);
+
+static int unixnu_input_limit SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_input_limit_ma) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_input_limit_ma, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_input_limit_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_charge_input_limit_ma, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_charge_limit_refresh) sheng_battery_charge_limit_refresh();
+  return 0;
+}
+static const char d_input_limit[] BDE_DC =
+    "USB-C/PD input current limit in mA (0=firmware automatic, 500..5000); readback and firmware ACK are reported separately";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_input_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_input_limit, "I",
+            d_input_limit);
+
+static int unixnu_thermal_policy SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_thermal_policy) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_thermal_policy, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_charge_thermal_policy_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_charge_thermal_policy, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_charge_limit_refresh) sheng_battery_charge_limit_refresh();
+  return 0;
+}
+static const char d_thermal_policy[] BDE_DC =
+    "Charging thermal policy (0=stock, 1=relax skin tables by 3C, 2=performance/user FCC ceiling; hardware safety backstops remain)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_thermal_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_thermal_policy, "I",
+            d_thermal_policy);
+
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   if (!&sheng_kb_backlight_level) return ENOTSUP;
@@ -1026,6 +1080,9 @@ static int unixnu_pm_settings SYSCTL_HANDLER_ARGS {
   const uint32_t mode = sheng_power_read_mode();
   const uint32_t mask = sheng_power_read_settings();
   const uint32_t charge_limit = sheng_power_read_charge_limit();
+  const uint32_t charge_speed = sheng_power_read_charge_speed_ma();
+  const uint32_t input_limit = sheng_power_read_input_limit_ma();
+  const uint32_t thermal_policy = sheng_power_read_charge_thermal_policy();
   const uint32_t kb_bl = sheng_power_read_kb_backlight();
   const uint32_t led = sheng_power_read_led_mode();
   const uint32_t ac = (mask & SHENG_PM_BIT_AC_CONNECTED) ? 1u : 0u;
@@ -1037,9 +1094,10 @@ static int unixnu_pm_settings SYSCTL_HANDLER_ARGS {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
   static const char f_pm[] BDE_DC =
-      "mode=%u mask=0x%x charge_limit=%u kb_bl=%u led=%u ac=%u panel_off=%u sleep=%u stage=%d cb=%d\n";
+      "mode=%u mask=0x%x charge_limit=%u charge_speed=%u input_limit=%u thermal_policy=%u kb_bl=%u led=%u ac=%u panel_off=%u sleep=%u stage=%d cb=%d\n";
   const int n = snprintf(text, sizeof text, f_pm,
-                         mode, mask, charge_limit, kb_bl, led, ac, panel_off, sleeping, stage, callbacks);
+                         mode, mask, charge_limit, charge_speed, input_limit, thermal_policy,
+                         kb_bl, led, ac, panel_off, sleeping, stage, callbacks);
 #pragma clang diagnostic pop
   if (n <= 0) return ENOTSUP;
   const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;

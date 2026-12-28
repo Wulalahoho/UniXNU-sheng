@@ -38,7 +38,11 @@ constexpr uint64_t liftConfirmNs = 16000000ull;             // 16 ms
 constexpr uint64_t preAnchorWindowNs = 120000000ull;        // 120 ms capacitive landing pre-anchor window
 constexpr uint64_t preAnchorRecoveryNs = 50000000ull;       // 50 ms rising-edge history before the pre-anchor crossing
 constexpr uint64_t capHistoryWindowNs = 200000000ull;       // 200 ms retained capacitive frame history
-constexpr uint64_t capHistoryMaxGapNs = 25000000ull;        // reject a rising run across a >25 ms frame gap
+// HyperOS 3.0.306 P1-P4 reference: contact-frame gaps stayed below 24.56 ms
+// even with the BLE keyboard typing concurrently. A 25 ms ceiling left under
+// 0.5 ms margin for host scheduling on macOS. Keep the pre-anchor recovery
+// chain across 40 ms, still below filterResetGapNs and the 100 ms stale limit.
+constexpr uint64_t capHistoryMaxGapNs = 40000000ull;        // reject a rising run across a >40 ms frame gap
 constexpr unsigned capHistoryCapacity = 48u;                // 48 frames at 240 Hz = 200 ms
 constexpr int capHistoryJitter = 64;                        // raw-strength jitter tolerated inside a rising run
 constexpr int capHistoryMinRise = 96;                       // minimum peak-to-onset rise for history recovery

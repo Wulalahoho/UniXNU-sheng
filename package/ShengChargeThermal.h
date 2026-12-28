@@ -42,13 +42,26 @@ enum {
     SHENG_CT_SIC_NORMAL_LEVELS   = 9u,
     SHENG_CT_SIC_CHGONLY_LEVELS  = 9u,
     SHENG_CT_SIC_TGAME_LEVELS    = 10u,
-    SHENG_CT_MAX_THERMAL_LEVEL   = 15u
+    SHENG_CT_MAX_THERMAL_LEVEL   = 15u,
+    SHENG_CT_USER_FCC_MIN_UA     = 1000000u,
+    SHENG_CT_USER_FCC_MAX_UA     = 22000000u,
+    SHENG_CT_RELAX_OFFSET_MC     = 3000,
+    // Independent charger-IC guard retained even when the skin NTC policy is relaxed.
+    SHENG_CT_CHARGER_HOT_TRIG_MC = 75000,
+    SHENG_CT_CHARGER_HOT_CLR_MC  = 68000,
+    SHENG_CT_CHARGER_HOT_FCC_UA  = 1000000u
 };
 
 enum {
     SHENG_CT_PROFILE_NORMAL   = 0u, /* screen ON, normal use (thermal-normal.conf) */
     SHENG_CT_PROFILE_CHG_ONLY = 1u, /* screen OFF, charging only (thermal-chg-only.conf) */
     SHENG_CT_PROFILE_TGAME    = 2u  /* screen ON + sustained 3D workload (thermal-tgame.conf) */
+};
+
+enum {
+    SHENG_CT_POLICY_STOCK = 0u, /* Official virtual-skin tables and JEITA/USB backstops. */
+    SHENG_CT_POLICY_RELAX = 1u, /* Official tables evaluated 3 C cooler; hard backstops unchanged. */
+    SHENG_CT_POLICY_PERF  = 2u  /* User FCC ceiling, bypassing skin table; hard backstops unchanged. */
 };
 
 typedef struct {
@@ -82,6 +95,8 @@ typedef struct {
     uint32_t gpu_busy_pm;  /* 0..1000 GPU busy per-mille */
     uint32_t dt_ms;        /* elapsed ms since previous step */
     uint32_t max_level;    /* ADSP BATT_CHG_CTRL_LIM_MAX (clamped to <= 15) */
+    uint32_t user_fcc_cap_ua; /* 0 = automatic/policy ceiling, 1..22 A = caller's speed ceiling */
+    uint8_t thermal_mode;  /* SHENG_CT_POLICY_* */
 } ShengCtInput;
 
 typedef struct {
@@ -93,6 +108,8 @@ typedef struct {
     uint8_t sic_hist_valid;
     uint8_t jeita_tier;         /* 0..3 pack JEITA backstop tier */
     uint8_t usb_hot;            /* 1 when USB NTC backstop active */
+    uint8_t charger_hot;        /* 1 when charger-IC backstop active */
+    uint8_t policy_mode;        /* SHENG_CT_POLICY_* currently applied */
     int32_t virtual_mc;
     int32_t hist_mc[3];         /* [0] = T_k, [1] = T_{k-1}, [2] = T_{k-2} */
     uint16_t monitor_flags;
@@ -343,17 +360,37 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
         st->glitch_streak = 0u;
     }
 
-    /* Profile transition: reset SIC hysteresis/history cleanly while retaining current FCC. */
+    const uint32_t requested_policy = in->thermal_mode <= SHENG_CT_POLICY_PERF
+                                          ? (uint32_t)in->thermal_mode : SHENG_CT_POLICY_STOCK;
+    const uint32_t user_cap_ua =
+        (in->user_fcc_cap_ua >= SHENG_CT_USER_FCC_MIN_UA &&
+         in->user_fcc_cap_ua <= SHENG_CT_USER_FCC_MAX_UA)
+            ? in->user_fcc_cap_ua : 0u;
+
+    /* Profile/policy transition resets hysteresis cleanly while retaining current FCC on profile moves. */
     const uint8_t next_profile = sheng_ct_select_profile(st, in);
-    if (!st->active || next_profile != st->profile) {
+    if (!st->active || next_profile != st->profile || requested_policy != st->policy_mode) {
+        const int policy_changed = requested_policy != st->policy_mode;
+        st->policy_mode = (uint8_t)requested_policy;
         st->profile = next_profile;
         st->sic_flags = 0u;
         st->sic_hist_valid = 0u;
+        if (policy_changed) {
+            st->monitor_flags = 0u;
+            st->sic_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
+        }
         st->active = 1u;
     }
 
+    const int performance_mode = st->policy_mode == SHENG_CT_POLICY_PERF;
+    int32_t control_mc = st->virtual_mc;
+    if (st->policy_mode == SHENG_CT_POLICY_RELAX) {
+        control_mc -= SHENG_CT_RELAX_OFFSET_MC;
+        if (control_mc < -30000) control_mc = -30000;
+    }
+
     /* 1. [MONITOR-BAT] -> BATT_CHG_CTRL_LIM (prop 10). */
-    const int mon_idx = sheng_ct_hyst_monitor(&st->monitor_flags, st->virtual_mc);
+    const int mon_idx = performance_mode ? -1 : sheng_ct_hyst_monitor(&st->monitor_flags, control_mc);
     uint32_t max_lvl = (in->max_level >= 1u && in->max_level <= SHENG_CT_MAX_THERMAL_LEVEL)
                        ? in->max_level : SHENG_CT_MAX_THERMAL_LEVEL;
     uint32_t level = 0u;
@@ -364,54 +401,67 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
     /* CHG-ONLY (screen off) decodes target % 100 == 0; TGAME has no MONITOR-BAT section -> level 0. */
 
     /* 2. [SIC-BAT] incremental PID -> BATT_CONSTANT_CURRENT (prop 12). */
-    const ShengCtSicStep *sic_table = kShengCtSicNormal;
-    unsigned sic_count = SHENG_CT_SIC_NORMAL_LEVELS;
-    if (st->profile == SHENG_CT_PROFILE_CHG_ONLY) {
-        sic_table = kShengCtSicChgOnly;
-        sic_count = SHENG_CT_SIC_CHGONLY_LEVELS;
-    } else if (st->profile == SHENG_CT_PROFILE_TGAME) {
-        sic_table = kShengCtSicTgame;
-        sic_count = SHENG_CT_SIC_TGAME_LEVELS;
-    }
-
-    if (!st->sic_hist_valid) {
-        st->hist_mc[0] = st->hist_mc[1] = st->hist_mc[2] = st->virtual_mc;
-        st->sic_hist_valid = 1u;
-    } else {
-        st->hist_mc[2] = st->hist_mc[1];
-        st->hist_mc[1] = st->hist_mc[0];
-        st->hist_mc[0] = st->virtual_mc;
-    }
-
-    const int sic_idx = sheng_ct_hyst_sic(&st->sic_flags, sic_table, sic_count, st->virtual_mc);
     uint32_t min_ua = SHENG_CT_FCC_DEFAULT_UA;
     uint32_t max_ua = SHENG_CT_FCC_DEFAULT_UA;
-    if (sic_idx < 0) {
+    if (performance_mode) {
         st->sic_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
     } else {
-        const ShengCtSicStep *step = &sic_table[sic_idx];
-        min_ua = step->min_ma * 1000u;
-        max_ua = step->max_ma * 1000u;
-        if (step->ks == 0 && step->ki == 0 && step->kc == 0) {
-            int64_t next = (int64_t)st->sic_fcc_ua;
-            if (next < (int64_t)min_ua) next = (int64_t)min_ua;
-            if (next > (int64_t)max_ua) next = (int64_t)max_ua;
-            st->sic_fcc_ua = (uint32_t)next;
+        const ShengCtSicStep *sic_table = kShengCtSicNormal;
+        unsigned sic_count = SHENG_CT_SIC_NORMAL_LEVELS;
+        if (st->profile == SHENG_CT_PROFILE_CHG_ONLY) {
+            sic_table = kShengCtSicChgOnly;
+            sic_count = SHENG_CT_SIC_CHGONLY_LEVELS;
+        } else if (st->profile == SHENG_CT_PROFILE_TGAME) {
+            sic_table = kShengCtSicTgame;
+            sic_count = SHENG_CT_SIC_TGAME_LEVELS;
+        }
+
+        if (!st->sic_hist_valid) {
+            st->hist_mc[0] = st->hist_mc[1] = st->hist_mc[2] = control_mc;
+            st->sic_hist_valid = 1u;
         } else {
-            const int64_t ek   = (int64_t)step->target_mc - (int64_t)st->hist_mc[0];
-            const int64_t ek_1 = (int64_t)step->target_mc - (int64_t)st->hist_mc[1];
-            const int64_t ek_2 = (int64_t)step->target_mc - (int64_t)st->hist_mc[2];
-            const int64_t delta = ((ek - ek_1) * (int64_t)step->ks +
-                                   ek * (int64_t)step->ki +
-                                   (ek - 2ll * ek_1 + ek_2) * (int64_t)step->kc) / 1000ll;
-            int64_t next = (int64_t)st->sic_fcc_ua + delta;
-            if (next < (int64_t)min_ua) next = (int64_t)min_ua;
-            if (next > (int64_t)max_ua) next = (int64_t)max_ua;
-            st->sic_fcc_ua = (uint32_t)next;
+            st->hist_mc[2] = st->hist_mc[1];
+            st->hist_mc[1] = st->hist_mc[0];
+            st->hist_mc[0] = control_mc;
+        }
+
+        const int sic_idx = sheng_ct_hyst_sic(&st->sic_flags, sic_table, sic_count, control_mc);
+        if (sic_idx < 0) {
+            st->sic_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;
+        } else {
+            const ShengCtSicStep *step = &sic_table[sic_idx];
+            min_ua = step->min_ma * 1000u;
+            max_ua = step->max_ma * 1000u;
+            if (step->ks == 0 && step->ki == 0 && step->kc == 0) {
+                int64_t next = (int64_t)st->sic_fcc_ua;
+                if (next < (int64_t)min_ua) next = (int64_t)min_ua;
+                if (next > (int64_t)max_ua) next = (int64_t)max_ua;
+                st->sic_fcc_ua = (uint32_t)next;
+            } else {
+                const int64_t ek   = (int64_t)step->target_mc - (int64_t)st->hist_mc[0];
+                const int64_t ek_1 = (int64_t)step->target_mc - (int64_t)st->hist_mc[1];
+                const int64_t ek_2 = (int64_t)step->target_mc - (int64_t)st->hist_mc[2];
+                const int64_t delta = ((ek - ek_1) * (int64_t)step->ks +
+                                       ek * (int64_t)step->ki +
+                                       (ek - 2ll * ek_1 + ek_2) * (int64_t)step->kc) / 1000ll;
+                int64_t next = (int64_t)st->sic_fcc_ua + delta;
+                if (next < (int64_t)min_ua) next = (int64_t)min_ua;
+                if (next > (int64_t)max_ua) next = (int64_t)max_ua;
+                st->sic_fcc_ua = (uint32_t)next;
+            }
         }
     }
 
-    /* 3. Pack JEITA safety backstop (raw battery_mc) + USB connector NTC safety backstop. */
+    /* 3. Independent charger-IC, pack JEITA and USB connector safety backstops. */
+    if (in->board_valid) {
+        if (st->charger_hot) {
+            if (in->charger0_mc <= SHENG_CT_CHARGER_HOT_CLR_MC) st->charger_hot = 0u;
+        } else if (in->charger0_mc >= SHENG_CT_CHARGER_HOT_TRIG_MC) {
+            st->charger_hot = 1u;
+        }
+    } else {
+        st->charger_hot = 0u;
+    }
     st->jeita_tier = sheng_ct_update_jeita(st->jeita_tier, in->battery_mc);
     if (in->usb_valid) {
         if (in->usb_mc >= 60000) st->usb_hot = 1u;
@@ -420,7 +470,16 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
         st->usb_hot = 0u;
     }
 
-    uint32_t eff_fcc = st->sic_fcc_ua;
+    uint32_t eff_fcc;
+    if (performance_mode) {
+        eff_fcc = user_cap_ua ? user_cap_ua : SHENG_CT_FCC_DEFAULT_UA;
+    } else {
+        eff_fcc = st->sic_fcc_ua;
+        if (user_cap_ua && eff_fcc > user_cap_ua) eff_fcc = user_cap_ua;
+    }
+    if (st->charger_hot) {
+        if (eff_fcc > SHENG_CT_CHARGER_HOT_FCC_UA) eff_fcc = SHENG_CT_CHARGER_HOT_FCC_UA;
+    }
     if (st->jeita_tier >= 3u) {
         if (eff_fcc > 300000u) eff_fcc = 300000u;
         if (st->profile == SHENG_CT_PROFILE_NORMAL && level < 15u) level = 15u;
@@ -438,10 +497,14 @@ static inline void sheng_ct_step(ShengChargeThermal *st, const ShengCtInput *in,
     if (eff_fcc > SHENG_CT_FCC_DEFAULT_UA) eff_fcc = SHENG_CT_FCC_DEFAULT_UA;
 
     const uint32_t q_fcc = sheng_ct_quantize_fcc(eff_fcc, SHENG_CT_FCC_MIN_UA, SHENG_CT_FCC_DEFAULT_UA);
+    const uint32_t q_user_cap = user_cap_ua
+                                    ? sheng_ct_quantize_fcc(user_cap_ua, SHENG_CT_FCC_MIN_UA, SHENG_CT_FCC_DEFAULT_UA)
+                                    : 0u;
     const uint32_t fcc_diff = q_fcc >= st->applied_fcc_ua ? (q_fcc - st->applied_fcc_ua) : (st->applied_fcc_ua - q_fcc);
     const int at_bound = (q_fcc == min_ua || q_fcc == max_ua ||
                           q_fcc == SHENG_CT_FCC_DEFAULT_UA || q_fcc == SHENG_CT_FCC_MIN_UA ||
-                          st->jeita_tier != 0u || st->usb_hot != 0u);
+                          (q_user_cap != 0u && q_fcc == q_user_cap) ||
+                          st->jeita_tier != 0u || st->usb_hot != 0u || st->charger_hot != 0u);
     const int fcc_changed = (fcc_diff >= SHENG_CT_FCC_DEADBAND_UA) || (at_bound && q_fcc != st->applied_fcc_ua);
     const int lvl_changed = (uint8_t)level != st->applied_level;
 

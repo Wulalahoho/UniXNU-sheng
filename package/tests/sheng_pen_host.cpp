@@ -541,6 +541,44 @@ static void test_pen_fast_retouch_recovery() {
     printf("[PASS] test_pen_fast_retouch_recovery\n");
 }
 
+static void test_pen_cap_history_contention_gap() {
+    constexpr uint64_t ms = 1000000ull;
+    penStroke::Config cfg = {};
+    cfg.tapSlopRaw = 0u;
+    cfg.preAnchorStr = 600u;
+    cfg.tipStrengthMin = 700u;
+    cfg.liftStrengthDropPct = 40u;
+    cfg.filtMinMHz = 0u;
+
+    // The official HyperOS 3.0.306 P1-P4 traces had a worst within-stroke
+    // report gap of 24.56 ms with the BLE keyboard active. The old 25 ms
+    // cap-history limit therefore had less than 0.5 ms of margin. A 30 ms
+    // host-scheduling gap must still walk back through the rising landing
+    // run to the earlier frame below preAnchorStr but above tipStrengthMin.
+    penStroke::StrokeState st = {};
+    st.onFrame(100 * ms, 10000, 10000, 0, 0, 0, 98 * ms, true, 300, cfg);
+    st.onFrame(104 * ms, 10040, 10000, 0, 0, 0, 102 * ms, true, 580, cfg);
+    st.onFrame(134 * ms, 10100, 10000, 0, 0, 0, 132 * ms, true, 610, cfg);
+    st.onFrame(138 * ms, 10120, 10000, 0, 0, 0, 136 * ms, true, 650, cfg);
+    st.onFrame(142 * ms, 10140, 10000, 0, 0, 0, 140 * ms, true, 680, cfg);
+    assert(st.preAnchorActive && !st.preAnchorRefined);
+    auto o = st.onFrame(146 * ms, 10160, 10000, 0, 0, 1800, 144 * ms, true, 720, cfg);
+    assert(o.tipDown && o.x == 10040 && o.y == 10000);
+    assert(st.capCount == 6u);
+
+    // A real sensor dropout above 40 ms is still not bridged as one rising run.
+    st.resetAll();
+    st.onFrame(200 * ms, 20000, 10000, 0, 0, 0, 198 * ms, true, 300, cfg);
+    st.onFrame(204 * ms, 20040, 10000, 0, 0, 0, 202 * ms, true, 580, cfg);
+    st.onFrame(264 * ms, 20100, 10000, 0, 0, 0, 262 * ms, true, 610, cfg);
+    st.onFrame(268 * ms, 20120, 10000, 0, 0, 0, 266 * ms, true, 650, cfg);
+    st.onFrame(272 * ms, 20140, 10000, 0, 0, 0, 270 * ms, true, 680, cfg);
+    o = st.onFrame(276 * ms, 20160, 10000, 0, 0, 1800, 274 * ms, true, 720, cfg);
+    assert(o.tipDown && o.x == 20100);
+
+    printf("[PASS] test_pen_cap_history_contention_gap\n");
+}
+
 static void make_glink_reply(uint8_t out[24], uint32_t prop, uint32_t val, int32_t result) {
     pen_power_put(out + 0, 32778u);
     pen_power_put(out + 4, 1u);
@@ -616,7 +654,8 @@ int main() {
     test_pen_stroke_hysteresis_and_fast_lift();
     test_pen_stroke_one_euro_and_pre_anchor();
     test_pen_fast_retouch_recovery();
+    test_pen_cap_history_contention_gap();
     test_sheng_pen_power();
-    printf("ALL SHENG PEN KERNEL HOST TESTS PASSED (8/8)\n");
+    printf("ALL SHENG PEN KERNEL HOST TESTS PASSED (9/9)\n");
     return 0;
 }

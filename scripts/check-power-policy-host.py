@@ -415,7 +415,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # Verify BootDiagExport.c sysctl wiring and root-only flags.
 export_src = (PACKAGE / 'BootDiagExport.c').read_text()
-for name in ('unixnu_power_mode', 'unixnu_charge_limit', 'unixnu_kb_backlight', 'unixnu_led_mode'):
+for name in ('unixnu_power_mode', 'unixnu_charge_limit', 'unixnu_charge_speed', 'unixnu_input_limit', 'unixnu_thermal_policy',
+             'unixnu_kb_backlight', 'unixnu_led_mode'):
     marker = f'SYSCTL_PROC(_kern, OID_AUTO, {name}, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED'
     if marker not in export_src:
         raise SystemExit(f'FAIL: BootDiagExport.c missing root-only RW sysctl {name}')

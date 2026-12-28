@@ -438,6 +438,124 @@ static void test_battmgr_op_battery_set(void) {
     CHECK(b.fcc_acked == 5000000u && b.fcc_sets == 1u && sheng_battmgr_next(&b, req) == 0u);
 }
 
+static void test_user_charge_and_thermal_policy(void) {
+    ShengChargeThermal st;
+    ShengCtInput in = {};
+    ShengCtOutput out = {};
+    sheng_ct_init(&st);
+    in.external = 1u;
+    in.dt_ms = 2000u;
+    in.max_level = 15u;
+    in.battery_mc = 40000;
+    in.quiet_mc = in.cpu_mc = in.wifi_mc = in.charger0_mc = 30000;
+    in.usb_mc = SHENG_CT_TEMP_NONE;
+
+    /* Stock at 40 C skin: tier 4 ceiling is 18 A. */
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_STOCK && out.fcc_ua == 18000000u);
+
+    /* Stock/relaxed user cap can only lower the automatic FCC. */
+    in.user_fcc_cap_ua = 7000000u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(out.fcc_ua == 7000000u && out.write_due == 1u);
+    in.user_fcc_cap_ua = 0u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(out.fcc_ua == 18000000u);
+
+    /* Relaxed evaluates the stock tables 3 C cooler: 40 C behaves like 37 C -> no limit (22 A). */
+    in.thermal_mode = SHENG_CT_POLICY_RELAX;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_RELAX && out.fcc_ua >= 21000000u &&
+          out.fcc_ua < SHENG_CT_FCC_DEFAULT_UA);
+
+    /* Performance bypasses the skin table and follows the explicit FCC ceiling. */
+    in.thermal_mode = SHENG_CT_POLICY_PERF;
+    in.user_fcc_cap_ua = 10000000u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_PERF && out.fcc_ua == 10000000u && out.thermal_level == 0u);
+    in.user_fcc_cap_ua = 15000000u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(out.fcc_ua == 15000000u && out.write_due == 1u);
+
+    /* Pack JEITA can never be disabled by the performance policy. */
+    in.battery_mc = 46000;
+    in.user_fcc_cap_ua = 22000000u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(out.jeita_tier == 2u && out.fcc_ua == 500000u);
+
+    /* Charger-IC guard is independent of the skin table, with 75/68 C hysteresis. */
+    sheng_ct_init(&st);
+    in.board_valid = 1u;
+    in.battery_mc = 30000;
+    in.quiet_mc = in.cpu_mc = 30000;
+    in.wifi_mc = 40000;
+    in.charger0_mc = 76000;
+    in.thermal_mode = SHENG_CT_POLICY_PERF;
+    in.user_fcc_cap_ua = 15000000u;
+    in.usb_mc = 40000;
+    in.usb_valid = 1u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.charger_hot == 1u && out.jeita_tier == 0u && out.usb_hot == 0u && out.fcc_ua <= 1000000u);
+    in.charger0_mc = 70000;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.charger_hot == 1u && out.fcc_ua <= 1000000u);
+    in.charger0_mc = 68000;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.charger_hot == 0u && out.fcc_ua == 15000000u);
+
+    /* Disconnect restores the controller defaults; reconnect re-applies the requested policy. */
+    in.external = 0u;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_STOCK && st.charger_hot == 0u && out.fcc_ua == 22000000u);
+    in.external = 1u;
+    in.charger0_mc = 40000;
+    sheng_ct_step(&st, &in, &out);
+    CHECK(st.policy_mode == SHENG_CT_POLICY_PERF && out.fcc_ua == 15000000u);
+}
+
+static void test_input_current_override(void) {
+    ShengBattmgr b;
+    uint8_t req[SHENG_BATTMGR_REQUEST_BYTES];
+    uint8_t resp[24];
+    sheng_battmgr_init(&b);
+
+    /* Seed the firmware-managed input limit readback, then raise the USB-C/PD input ceiling. */
+    b.valid |= UINT64_C(1) << BmUsbLimit;
+    b.value[BmUsbLimit] = 1500000;
+    sheng_battmgr_set_input_limit_ua(&b, 6000000u);
+    CHECK(b.input_limit_user_ua == 5000000u && b.input_limit_auto_ua == 1500000u &&
+          b.input_limit_due == 5000000u);
+    CHECK(sheng_battmgr_next(&b, req) == 24u);
+    CHECK(le32_u(req) == SHENG_BATTMGR_OWNER && le32_u(req + 4) == SHENG_BATTMGR_TYPE_REQUEST &&
+          le32_u(req + 8) == SHENG_BATTMGR_OP_USB_SET && le32_u(req + 12) == 0u &&
+          le32_u(req + 16) == 5u && le32_u(req + 20) == 5000000u);
+    CHECK(sheng_battmgr_busy(&b) != 0 && b.input_limit_tries == 1u);
+
+    put32_u(resp, SHENG_BATTMGR_OWNER);
+    put32_u(resp + 4, SHENG_BATTMGR_TYPE_REQUEST);
+    put32_u(resp + 8, SHENG_BATTMGR_OP_USB_SET);
+    put32_u(resp + 12, 5u);
+    put32_u(resp + 16, 5000000u);
+    put32_u(resp + 20, 0u);
+    CHECK(sheng_battmgr_receive(&b, resp, sizeof resp) == BmAnswer);
+    CHECK(b.input_limit_in_flight == 0u && b.input_limit_sets == 1u && b.input_limit_verify == 1u);
+
+    /* Zero restores the automatic readback captured before the override. */
+    sheng_battmgr_set_input_limit_ua(&b, 0u);
+    CHECK(b.input_limit_user_ua == 0u && b.input_limit_due == 1500000u && b.input_limit_tries == 0u);
+    CHECK(sheng_battmgr_next(&b, req) == 24u && le32_u(req + 8) == SHENG_BATTMGR_OP_USB_SET &&
+          le32_u(req + 16) == 5u && le32_u(req + 20) == 1500000u);
+    put32_u(resp + 20, 0u);
+    CHECK(sheng_battmgr_receive(&b, resp, sizeof resp) == BmAnswer && b.input_limit_sets == 2u);
+
+    /* A low non-zero value falls back to automatic rather than requesting an unsafe sub-0.5 A ceiling. */
+    b.input_limit_due = 0u;
+    b.input_limit_in_flight = 0u;
+    b.input_limit_verify = 0u;
+    sheng_battmgr_set_input_limit_ua(&b, 100000u);
+    CHECK(b.input_limit_user_ua == 0u && b.input_limit_due == 0u);
+}
+
 static void test_thermal_bypass_v2(void) {
     ShengBatteryThermalBypass st = {};
     /* Below 60% SoC: never engages XM_PROP_SMART_CHG (firmware bounds are 60..95%). */
@@ -467,6 +585,8 @@ int main(void) {
     test_monitor_bat_all_12_steps();
     test_sic_bat_pid_all_profiles_and_jeita();
     test_battmgr_op_battery_set();
+    test_user_charge_and_thermal_policy();
+    test_input_current_override();
     test_thermal_bypass_v2();
     printf("PASS %u charge-thermal checks\n", g_checks);
     return 0;

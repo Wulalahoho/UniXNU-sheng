@@ -27,7 +27,7 @@ if retained.is_file():
         print(f'firmware inputs already extracted from {URL.rsplit("/", 1)[1]}')
         raise SystemExit(0)
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--connections', type=int, default=32)
+parser.add_argument('--connections', type=int, default=8)
 args = parser.parse_args()
 if not 1 <= args.connections <= 64:
     parser.error('Use between 1 and 64 connections')
@@ -85,7 +85,7 @@ def fetch(index):
                 if response.status != 206 or response.headers.get('Content-Range') != f'bytes {begin}-{end - 1}/{size}':
                     raise RuntimeError('Range response does not match the requested extent')
                 while position < end:
-                    if time.monotonic() - request_started > 45:
+                    if time.monotonic() - request_started > 120:
                         raise TimeoutError('Slow range exceeded its 45-second attempt budget')
                     blob = response.read1(min(256 * 1024, end - position))
                     if not blob:

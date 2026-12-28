@@ -197,6 +197,16 @@ jobs:
         run: |
           python3 scripts/check-sheng-pen-host.py
 
+      - name: sheng charging and touch host tests
+        working-directory: device
+        run: |
+          python3 scripts/check-charge-thermal-host.py
+          python3 scripts/check-power-policy-host.py
+          python3 scripts/check-battery-host.py
+          python3 scripts/check-touch-diag-export-host.py
+          python3 scripts/check-aks-diag-export-host.py
+          python3 scripts/check-sheng-touch-core-host.py
+
       - name: select Xcode
         run: |
           XCODE_DEV=""

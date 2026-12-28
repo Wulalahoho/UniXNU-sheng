@@ -29,6 +29,8 @@ extern "C" {
 #define SHENG_BATTMGR_PROP_CHARGE_CURRENT 12u
 #define SHENG_BATTMGR_FCC_MIN_UA 300000u
 #define SHENG_BATTMGR_FCC_DEFAULT_UA 22000000u
+#define SHENG_BATTMGR_INPUT_LIMIT_MIN_UA 500000u
+#define SHENG_BATTMGR_INPUT_LIMIT_MAX_UA 5000000u
 #define SHENG_BATTMGR_THERMAL_MAX_DEFAULT 15u
 #define SHENG_BATTMGR_INPUT_SUSPEND 0x2au
 #define SHENG_BATTMGR_SMART_CHG 0x70u
@@ -101,6 +103,17 @@ typedef struct {
     uint8_t fcc_tries;
     uint32_t fcc_sets;
     int32_t fcc_result;
+    /* Explicit USB-C/PD input-current override written through OP_USB_SET property 5.
+     * 0 means automatic/firmware control; otherwise 500..5000 mA. The controller reads the
+     * limit back and retries a clamped/rejected value at most three times. */
+    uint32_t input_limit_user_ua;
+    uint32_t input_limit_auto_ua;     /* last firmware-managed readback captured before override */
+    uint32_t input_limit_due;
+    uint32_t input_limit_in_flight;
+    uint32_t input_limit_tries;
+    uint32_t input_limit_sets;
+    int32_t input_limit_result;
+    uint8_t input_limit_verify;       /* wait for the refresh cycle's BmUsbLimit readback */
 } ShengBattmgr;
 
 /* What a power source shows. Temperatures are hundredths of a degree Celsius, as the firmware reports them. The charge comes from the
@@ -147,6 +160,8 @@ uint32_t sheng_battmgr_thermal_level_max(const ShengBattmgr *b);
 void sheng_battmgr_set_thermal_level(ShengBattmgr *b, int level);
 /* Queue ADSP BATT_CONSTANT_CURRENT (prop 12): 0 unmanaged, else clamped to 300000..22000000 uA. */
 void sheng_battmgr_set_fcc_ua(ShengBattmgr *b, uint32_t fcc_ua);
+/* Override the USB input current limit: 0 restores the last automatic readback, otherwise 0.5..5 A. */
+void sheng_battmgr_set_input_limit_ua(ShengBattmgr *b, uint32_t input_limit_ua);
 /* Non-zero while any request (read or write) is awaiting an ADSP reply. */
 int sheng_battmgr_busy(const ShengBattmgr *b);
 /* The notification enable request (sent once the channel is up). */

@@ -820,6 +820,13 @@ revision = "a8baa50ca20fe4d87d15ebc0edb8ddfeca6071d7"
 command = "sysctl -n kern.unixnu_disp_diag"
 result = "Xiaomi Pad 6S Pro 12 GiB, macOS 27.3 26C5035r, in a build of an earlier main with the same wake code: touch works after a cold boot, and two display wakes found the scan stopped, reloaded the firmware and received touches again. Lid closing was not tested."
 
+
+[[area.evidence]]
+kind = "device"
+reference = "reports/hyperos3-official-coexistence-charge-20261228.md"
+command = "root getevent -lt with VK 75 disconnected, idle, typing and disconnected on official HyperOS OS3.0.306.0.WNXCNXM"
+result = "P1-P4 recorded 12,754-13,783 pen reports per run and no within-contact gap above 24.56 ms while the BLE keyboard was active. Raised capHistoryMaxGapNs from 25 to 40 ms and added 30 ms accepted / 60 ms rejected host regression."
+
 [[area]]
 id = "keyboard"
 status = "device-verified"
@@ -2001,6 +2008,20 @@ reference = "package/GpuPowerProbe.cpp"
 revision = "58f8ebb380fc71c1c2833c94a9a616ba10edb5e5"
 command = "python3 scripts/check-gpu-power-host.py && python3 scripts/check-log-formats.py"
 result = "Only the registry parent and two properties of the accelerator changed; GPU power, sleep and DCVS paths are untouched and their host tests pass."
+
+
+[[area.evidence]]
+kind = "device"
+reference = "reports/hyperos3-official-coexistence-charge-20261228.md"
+command = "root sysfs PD_PPS telemetry during official HyperOS OS3.0.306.0.WNXCNXM off/idle/high-load charging and mi_thermald decrypt.txt snapshots"
+result = "Off charging sustained about 54-62 W after suspend gaps; screen-on idle was about 38 W at 69-72% SOC. Game Turbo selected CLASS0/MGAME/TGAME; the existing ShengChargeThermal TGAME table matches the captured performance table."
+
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-sheng-pen-host.py, scripts/check-charge-thermal-host.py, scripts/check-power-policy-host.py, scripts/check-battery-host.py, scripts/check-sheng-touch-core-host.py"
+command = "package workflow host regressions after HyperOS reference update"
+result = "PASS: pen 9/9, charge-thermal 249, power-policy 8441+44, battery 16762, touch diag 100, NVT touch-core self-healing. These suites now run in the package workflow before the image build."
 
 [[area]]
 id = "packaging"

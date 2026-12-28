@@ -18,10 +18,22 @@ REQUIRED_BATTERY_TOKENS = (
     'sheng_ct_step',
     'sheng_battmgr_set_thermal_level',
     'sheng_battmgr_set_fcc_ua',
+    'sheng_power_read_charge_speed_ma',
+    'sheng_power_read_charge_thermal_policy',
+    'sheng_power_read_input_limit_ma',
+    'sheng_battmgr_set_input_limit_ua',
+    'in.user_fcc_cap_ua',
+    'in.thermal_mode',
+    'chargeThermal.policy_mode',
+    'chargeThermal.charger_hot',
+    'bm.input_limit_in_flight != 0u',
     'sheng_battery_thermal_bypass_step_v2',
     'charge-thermal',
     'chargeThermalTimer',
     'kIOMessageSystemWillSleep',
+    'kIOMessageSystemWillNotSleep',
+    'forcePanelOff',
+    'stepChargeThermal(true, true)',
 )
 
 battery_src = (PACKAGE / 'ShengBattery.cpp').read_text()
@@ -32,6 +44,9 @@ if missing:
 diag_src = (PACKAGE / 'BootDiagExport.c').read_text()
 if 'native_charge_thermal_stats' not in diag_src or 'charger-thermal:' not in diag_src:
     raise SystemExit('FAIL charge-thermal contract: missing charger-thermal export in BootDiagExport.c')
+for sysctl_name in ('unixnu_charge_speed', 'unixnu_input_limit', 'unixnu_thermal_policy'):
+    if f'OID_AUTO, {sysctl_name}, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED' not in diag_src:
+        raise SystemExit(f'FAIL charge-thermal contract: missing root-only {sysctl_name} sysctl')
 
 with tempfile.TemporaryDirectory() as tmp:
     exe_c = Path(tmp) / 'charge-thermal-host-c'
