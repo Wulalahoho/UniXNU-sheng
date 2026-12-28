@@ -44,6 +44,7 @@ class ConfigTests(unittest.TestCase):
         manual = cfg.profiles["custom-cool"]
         self.assertEqual(manual.mode, "manual")
         self.assertEqual(manual.max_fcc_ma, 20000)
+        self.assertEqual(manual.compute_budget_pct, 80)
         self.assertEqual(len(manual.skin_limit), 7)
         self.assertEqual(manual.skin_limit[-1].limit_ma, 1000)
 
@@ -89,6 +90,11 @@ class ConfigTests(unittest.TestCase):
         raw["poll_ms"] = 10000
         with self.assertRaises(sp.ConfigError):
             sp.parse_config(raw)
+        for invalid in (49, 101, True):
+            raw = copy.deepcopy(self.raw)
+            raw["profiles"]["custom-cool"]["compute_budget_pct"] = invalid
+            with self.assertRaises(sp.ConfigError):
+                sp.parse_config(raw)
 
     def test_rejects_bad_kernel_profile(self):
         raw = copy.deepcopy(self.raw)
@@ -147,7 +153,8 @@ class ControllerTests(unittest.TestCase):
         ctl.manual = True
         t = sp.parse_diag(diag_text(policy=3, fcc=15000))
         ctl.apply(self.cfg.profiles["stock"], t)
-        self.assertEqual(backend.writes[0], ("thermal_policy", 0))
+        self.assertEqual(backend.writes[0], ("compute_budget", 100))
+        self.assertEqual(backend.writes[1], ("thermal_policy", 0))
         self.assertEqual(backend.writes[-1], ("thermal_policy", 0))
         self.assertIn(("charge_speed", 0), backend.writes)
         self.assertIn(("input_limit", 0), backend.writes)
@@ -159,8 +166,8 @@ class ControllerTests(unittest.TestCase):
         ctl = sp.PowerController(backend, logger=lambda _: None)
         profile = self.cfg.profiles["custom-cool"]
         ctl.apply(profile, sp.parse_diag(diag_text(skin=30000, battery_mc=30000)))
-        self.assertEqual(backend.writes[:4], [("charge_speed", 20000), ("input_limit", 0),
-                                               ("heartbeat", 1), ("thermal_policy", 3)])
+        self.assertEqual(backend.writes[:5], [("compute_budget", 80), ("charge_speed", 20000),
+                                               ("input_limit", 0), ("heartbeat", 1), ("thermal_policy", 3)])
         self.assertTrue(ctl.manual)
         ctl.apply(profile, sp.parse_diag(diag_text(skin=35000, battery_mc=30000, policy=3)))
         self.assertEqual(backend.writes[-4], ("charge_speed", 15000))
@@ -179,7 +186,8 @@ class ControllerTests(unittest.TestCase):
         profile = self.cfg.profiles["custom-cool"]
         ctl.apply(profile, sp.parse_diag(diag_text(skin=42000, battery_mc=44000)))
         # skin 4 A, battery 5 A, configured max 20 A -> 4 A
-        self.assertEqual(backend.writes[0], ("charge_speed", 4000))
+        self.assertEqual(backend.writes[0], ("compute_budget", 80))
+        self.assertEqual(backend.writes[1], ("charge_speed", 4000))
         self.assertEqual(ctl.tier_state, {"skin": 4, "battery": 3})
 
     def test_invalid_sensor_falls_back_to_stock_and_releases_manual(self):
@@ -189,7 +197,9 @@ class ControllerTests(unittest.TestCase):
         profile = self.cfg.profiles["custom-cool"]
         ctl.manual = True
         ctl.apply(profile, sp.parse_diag(diag_text(skin=-999999, policy=3)))
-        self.assertEqual(backend.writes, [("thermal_policy", 0), ("charge_speed", 0), ("input_limit", 0)])
+        self.assertEqual(backend.writes, [("compute_budget", 80), ("thermal_policy", 0),
+                                           ("charge_speed", 0), ("input_limit", 0),
+                                           ("compute_budget", 100)])
         self.assertFalse(ctl.manual)
         self.assertIn('"reason": "skin_sensor_or_curve_unavailable"', events[-1])
 
@@ -210,6 +220,17 @@ class ControllerTests(unittest.TestCase):
         ctl = sp.PowerController(backend, logger=lambda _: None)
         with self.assertRaises(sp.BackendError):
             ctl.apply(self.cfg.profiles["custom-cool"], sp.parse_diag(diag_text()))
+
+    def test_compute_budget_is_reset_when_returning_to_stock(self):
+        backend = FakeBackend()
+        ctl = sp.PowerController(backend, logger=lambda _: None)
+        ctl.apply(self.cfg.profiles["custom-cool"], sp.parse_diag(diag_text()))
+        self.assertEqual(ctl.compute_budget_pct, 80)
+        backend.writes.clear()
+        ctl.apply(self.cfg.profiles["stock"], sp.parse_diag(diag_text(policy=3)))
+        self.assertEqual(backend.writes[0], ("compute_budget", 100))
+        self.assertEqual(backend.writes[1], ("thermal_policy", 0))
+        self.assertEqual(ctl.compute_budget_pct, 100)
 
 
 if __name__ == "__main__":

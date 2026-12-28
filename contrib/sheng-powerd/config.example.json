@@ -13,6 +13,7 @@
     },
     "custom-cool": {
       "mode": "manual",
+      "compute_budget_pct": 80,
       "max_fcc_ma": 20000,
       "input_limit_ma": 0,
       "hysteresis_mc": 500,

@@ -68,6 +68,10 @@ SHENG_PM_ENUM {
     // lease expires; pack/USB/charger hard backstops always remain active.
     SHENG_THERMAL_POLICY_MANUAL = 3u,
     SHENG_THERMAL_POLICY_RELAX_OFFSET_MC = 3000,
+    // Compute budget is a user-space performance ceiling, never a relaxation:
+    // 100 keeps stock limits; 50..99 may only lower the CPU/GPU upper bound.
+    SHENG_COMPUTE_BUDGET_MIN_PCT     = 50u,
+    SHENG_COMPUTE_BUDGET_DEFAULT_PCT = 100u,
     // KTZ8866 exponential mode: 1.003040572^(-54) ~= 0.8487 (~85% physical nits).
     // Floor matches SharkyWoA Adreno740-KMD g_PctToDbv[0] = 100 (dim-readable, never off).
     SHENG_BL_LPM_EXP_STEP    = 54u,
@@ -92,6 +96,7 @@ extern volatile uint32_t sheng_charge_speed_cap_ma SHENG_PM_WEAK;
 extern volatile uint32_t sheng_charge_input_limit_ma SHENG_PM_WEAK;
 extern volatile uint32_t sheng_charge_thermal_policy SHENG_PM_WEAK;
 extern volatile uint32_t sheng_charge_manual_heartbeat SHENG_PM_WEAK;
+extern volatile uint32_t sheng_compute_budget_pct SHENG_PM_WEAK;
 extern volatile uint32_t sheng_kb_backlight_level SHENG_PM_WEAK;
 extern volatile uint32_t sheng_led_mode SHENG_PM_WEAK;
 // [0] stage (1 probing, 2 registered, -1 no root domain, -2 thread fail), [1] PMSetting callbacks,
@@ -154,6 +159,21 @@ static inline bool sheng_power_charge_speed_valid(uint32_t ma)
 static inline bool sheng_power_charge_thermal_policy_valid(uint32_t policy)
 {
     return policy <= SHENG_THERMAL_POLICY_MANUAL;
+}
+
+static inline bool sheng_power_compute_budget_valid(uint32_t pct)
+{
+    return pct >= SHENG_COMPUTE_BUDGET_MIN_PCT && pct <= SHENG_COMPUTE_BUDGET_DEFAULT_PCT;
+}
+
+// Apply the user's only-lower ceiling to a non-turbo maximum frequency. Invalid
+// percentages are ignored so the stock limit remains in force.
+static inline uint32_t sheng_compute_budget_cap_khz(uint32_t non_turbo_max_khz, uint32_t pct)
+{
+    if (!non_turbo_max_khz || !sheng_power_compute_budget_valid(pct) ||
+        pct >= SHENG_COMPUTE_BUDGET_DEFAULT_PCT) return non_turbo_max_khz;
+    const uint32_t cap = (uint32_t)(((uint64_t)non_turbo_max_khz * pct) / 100ull);
+    return cap ? cap : 1u;
 }
 
 static inline bool sheng_power_input_limit_valid(uint32_t ma)
@@ -234,6 +254,13 @@ static inline uint32_t sheng_power_read_charge_manual_heartbeat(void)
     return SHENG_PM_PRESENT(sheng_charge_manual_heartbeat)
                ? __atomic_load_n(&sheng_charge_manual_heartbeat, __ATOMIC_ACQUIRE)
                : 0u;
+}
+
+static inline uint32_t sheng_power_read_compute_budget_pct(void)
+{
+    if (!SHENG_PM_PRESENT(sheng_compute_budget_pct)) return SHENG_COMPUTE_BUDGET_DEFAULT_PCT;
+    const uint32_t pct = __atomic_load_n(&sheng_compute_budget_pct, __ATOMIC_ACQUIRE);
+    return sheng_power_compute_budget_valid(pct) ? pct : SHENG_COMPUTE_BUDGET_DEFAULT_PCT;
 }
 
 static inline uint32_t sheng_power_read_input_limit_ma(void)

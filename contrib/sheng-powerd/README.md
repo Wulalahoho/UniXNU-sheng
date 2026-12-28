@@ -5,9 +5,9 @@ installed in an image**. The kernel exposes bounded actuation points and hard
 safety backstops; this Python program owns profile selection, configuration
 reload, temperature hysteresis and a heartbeat lease.
 
-The first implemented scope is charging thermal control. CPU/GPU thermal
-profiles remain a separate kernel interface and are not driven by this daemon
-yet.
+The daemon drives both charging current policy and a conservative CPU/GPU
+compute-budget ceiling. The compute budget is only a cap: it can lower peak
+frequency but cannot relax stock thermal or hardware limits.
 
 ## Kernel contract used by the daemon
 
@@ -20,6 +20,7 @@ knobs retain their prior behavior:
 | `unixnu_input_limit` | USB-C/PD input current limit in mA | `0`, `500..5000` |
 | `unixnu_thermal_policy` | `0` stock PID, `1` relaxed stock, `2` direct FCC, `3` leased manual | `0..3` |
 | `unixnu_charge_heartbeat` | new in this change: token that must advance for mode `3` | non-negative 31-bit integer |
+| `unixnu_compute_budget_pct` | ceiling for CPU/GPU peaks (`100` stock; lower values reduce only) | `50..100` |
 | `unixnu_charger_diag` | read-only input telemetry | string |
 
 `unixnu_charge_speed` is the kernel's `in.user_fcc_cap_ua` (mA converted to uA).
@@ -40,6 +41,15 @@ or expired manual lease; bits 28-29 hold the actually applied policy mode.
 `fcc` is the applied/acked FCC in mA. Missing or sentinel temperatures make the
 daemon choose STOCK instead of extrapolating a curve.
 
+The compute budget is applied after all stock CPU/GPU thermal and power limits.
+For CPU it scales each domain's non-turbo maximum and preserves the existing
+E-cluster floor; for GPU it selects the highest discrete OPP at or below the
+percentage of 680 MHz, clamped to the GPU idle floor. It never raises an
+existing cap. Because lowering the budget is fail-safe, it persists in the
+kernel until reset to 100 and does not use the charging heartbeat lease. The
+daemon writes the configured value (or 100 when omitted) and resets it on the
+safe-STOCK path.
+
 ## JSON configuration
 
 Run the daemon with a config path; the default is
@@ -56,6 +66,11 @@ is a conservative, illustrative example whose `active_profile` is `stock`.
   `max_fcc_ma` (default 22000), `input_limit_ma` (default 0 automatic) and
   `hysteresis_mc` (default 500). A curve is a non-empty, strictly ascending list
   of `{up_to_mc, limit_ma}`. The limit may not increase with temperature.
+- Both profile modes accept optional `compute_budget_pct` in `50..100`.
+  Omitting it means 100 (stock compute ceiling). The example's `custom-cool`
+  uses 80. Because the GPU OPP ladder is discrete, 90 selects 550 MHz,
+  70 selects 475 MHz and 50 reaches the 348 MHz idle floor for the default
+  configuration.
 - The effective FCC is the minimum of `max_fcc_ma` and every configured sensor
   tier. The first matching (coolest allowed) tier sets the sensor's limit.
 - Hysteresis is per sensor. When the last tier is hotter than the newly selected
@@ -97,10 +112,12 @@ a daemon or change any permission on its own.
 python3 contrib/sheng-powerd/test_sheng_powerd.py
 ```
 
-The 15 host cases cover config schema/range rejection, monotonic curves,
+The 16 host cases cover config schema/range rejection, monotonic curves,
 temperature hysteresis, effective-current min selection, unknown sensors,
-kernel-profile ordering, heartbeat advancement and backend failures. The
+kernel-profile ordering, heartbeat advancement, compute-budget reset and
+backend failures. The
 kernel side has its own C host case in `package/tests/charge_thermal_host.c`
 (`test_manual_charge_policy_lease`), including actual lease expiry, target-zero
-rejection and JEITA enforcement. Hardware verification on macOS is still
-required after the next build.
+rejection and JEITA enforcement. `package/tests/power_budget_host.c` adds 21
+CPU/GPU budget ceiling and monotonicity checks. Hardware verification on macOS
+is still required after the next build.

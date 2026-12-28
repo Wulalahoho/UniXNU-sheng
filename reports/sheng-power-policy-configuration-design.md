@@ -10,10 +10,10 @@ service should own the profiles, parse a configuration file, observe telemetry
 and decide setpoints. A crashed or misconfigured service must fail to a known
 safe kernel policy rather than leave maximum current enabled.
 
-This document describes the first implemented slice: charging current and
-input-limit policy. CPU/GPU thermal profiles still use the existing kernel
-power/thermal controllers and need a separate bounded interface before software
-can select them.
+This document describes the charging current/input-limit policy and the first
+bounded CPU/GPU control: a user-space compute-budget ceiling. Fine-grained
+CPU/GPU thermal threshold tables still use the existing kernel controllers and
+need a separate versioned interface before software can replace them.
 
 ## Existing mechanism (previous work in this branch)
 
@@ -83,6 +83,34 @@ returns to STOCK. `SIGKILL` or a hung daemon is covered by the independent
 kernel lease. A LaunchDaemon configuration is required for real use; no service
 or image has been installed by this prototype.
 
+## Compute budget: one bounded knob for CPU and GPU peaks
+
+`kern.unixnu_compute_budget_pct` is root-only, defaults to 100 and accepts
+50..100. It is deliberately not a raw-frequency write and cannot relax any
+existing limit:
+
+- **CPU:** `CpuFreqProbe` applies it after all stock thermal/priority caps. For
+  each domain it computes `floor(non_turbo_max * pct / 100)`, selects the
+  highest LUT entry at or below that, and never goes below
+  `sheng_cpufreq_min_safe_index` (the E-core floor is preserved). If the
+  running domain is above the budget ceiling, the existing `thermalUrgent`
+  path drops it without waiting for the slow down-hold window.
+- **GPU:** `sheng_gpu_dcvs_apply_budget_pct` is applied after the stock power,
+  thermal-level and bright-save config is assembled. It selects the highest
+  discrete Adreno OPP not above `pct` of 680 MHz, then respects the configured
+  idle floor and caps `active_floor` to the budget. It only lowers
+  `cfg.max_level`; 100 is a no-op. For the stock ladder the examples are
+  90% ->550 MHz, 70% ->475 MHz and 50% ->348 MHz (the idle floor).
+- **Failure behavior:** this is only a performance ceiling, so a missing
+  daemon cannot make the device hotter. It does not need a lease. Software
+  resets it to 100 on safe fallback or when switching to a profile that omits
+  the field. Reboot also resets it. A separate emergency power/thermal kill
+  remains the job of the stock kernel gates.
+
+The host test `package/tests/power_budget_host.c` covers valid ranges, CPU
+floor rounding, GPU rounded OPP selection, floors and monotonicity against a
+pre-existing lower thermal cap. It does not program hardware.
+
 ## Mapping to the official HyperOS observations
 
 The captured stock data provides the target behavior and vocabulary, not a
@@ -114,10 +142,12 @@ promise that a simple user curve reproduces the vendor PID exactly:
 
 ## Remaining work before calling the whole thermal policy user-configurable
 
-- CPU/GPU thermal policy: define a compact, versioned setpoint/profile ABI, not
-  raw arbitrary frequencies. Possible candidates are thermal budget level,
-  cluster max-frequency ratio and GPU power cap, each clamped by the existing
-  `ThermalPolicy`/`ThermalLevel` safety gates. No such ABI is added here.
+- CPU/GPU thermal thresholds: the compute budget controls peak frequency only.
+  Per-cluster trip/clear tables, thermal headroom targets and GPU power-cap
+  curves are still kernel constants. Exposing editable tables needs a
+  versioned profile blob with validation and independent hard thermal trips;
+  it is not implemented here. The existing `ThermalPolicy`/`ThermalLevel`
+  gates must remain the last word.
 - Add an ADSP ACK timeout policy in the service (for example lower target or
   STOCK if `fcc=applied/acked` does not converge). Kernel backstops and lease
   already bound the failure; acknowledgement-based business logic is next.

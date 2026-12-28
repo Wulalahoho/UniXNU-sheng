@@ -202,6 +202,7 @@ jobs:
         run: |
           python3 scripts/check-charge-thermal-host.py
           python3 scripts/check-power-policy-host.py
+          python3 scripts/check-power-budget-host.py
           python3 scripts/check-battery-host.py
           python3 scripts/check-touch-diag-export-host.py
           python3 scripts/check-aks-diag-export-host.py

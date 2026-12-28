@@ -32,6 +32,7 @@ SYSCTL_KNOBS = {
     "charge_speed": "kern.unixnu_charge_speed",
     "input_limit": "kern.unixnu_input_limit",
     "heartbeat": "kern.unixnu_charge_heartbeat",
+    "compute_budget": "kern.unixnu_compute_budget_pct",
     "diag": "kern.unixnu_charger_diag",
 }
 FCC_MIN_MA = 1000
@@ -66,6 +67,7 @@ class Profile:
     hysteresis_mc: int = 500
     skin_limit: Tuple[Tier, ...] = ()
     battery_limit: Tuple[Tier, ...] = ()
+    compute_budget_pct: Optional[int] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -152,8 +154,15 @@ def parse_config(raw: object) -> Config:
         if not isinstance(name, str) or not name or not isinstance(item, dict):
             raise ConfigError(f"{where}: named object required")
         mode = item.get("mode")
+        compute_budget = item.get("compute_budget_pct")
+        if compute_budget is not None:
+            if isinstance(compute_budget, bool) or not isinstance(compute_budget, int):
+                raise ConfigError(f"{where}.compute_budget_pct: integer required")
+            if compute_budget < 50 or compute_budget > 100:
+                raise ConfigError(f"{where}.compute_budget_pct: 50..100 required")
         if mode == "kernel":
-            _only_keys(item, {"mode", "thermal_policy", "charge_speed_ma", "input_limit_ma"}, where)
+            _only_keys(item, {"mode", "thermal_policy", "charge_speed_ma", "input_limit_ma",
+                              "compute_budget_pct"}, where)
             policy_name = item.get("thermal_policy")
             if policy_name not in ("stock", "relax", "perf"):
                 raise ConfigError(f"{where}.thermal_policy: stock, relax or perf required")
@@ -164,10 +173,10 @@ def parse_config(raw: object) -> Config:
             if input_limit and input_limit < INPUT_MIN_MA:
                 raise ConfigError(f"{where}.input_limit_ma: 0 or {INPUT_MIN_MA}..{INPUT_MAX_MA}")
             profiles[name] = Profile(name, "kernel", THERMAL_POLICY[policy_name],
-                                     speed, input_limit)
+                                     speed, input_limit, compute_budget_pct=compute_budget)
         elif mode == "manual":
             _only_keys(item, {"mode", "max_fcc_ma", "input_limit_ma", "hysteresis_mc",
-                              "skin_limit", "battery_limit"}, where)
+                              "skin_limit", "battery_limit", "compute_budget_pct"}, where)
             max_fcc = _optional_integer(item, "max_fcc_ma", FCC_MAX_MA, FCC_MIN_MA, FCC_MAX_MA, where)
             input_limit = _optional_integer(item, "input_limit_ma", 0, 0, INPUT_MAX_MA, where)
             if input_limit and input_limit < INPUT_MIN_MA:
@@ -178,7 +187,8 @@ def parse_config(raw: object) -> Config:
             if not skin and not battery:
                 raise ConfigError(f"{where}: manual mode needs skin_limit or battery_limit")
             profiles[name] = Profile(name, "manual", THERMAL_POLICY["manual"],
-                                     0, input_limit, max_fcc, hysteresis, skin, battery)
+                                     0, input_limit, max_fcc, hysteresis, skin, battery,
+                                     compute_budget)
         else:
             raise ConfigError(f"{where}.mode: kernel or manual required")
     if active not in profiles:
@@ -294,6 +304,8 @@ class PowerController:
         self.last_profile: Optional[str] = None
         self.manual = False
         self.last_reason = "init"
+        self.compute_budget_pct = 100
+        self.compute_budget_known = False
 
     def _emit(self, **fields) -> None:
         self.logger(json.dumps({"event": "sheng-powerd", **fields}, sort_keys=True))
@@ -316,6 +328,7 @@ class PowerController:
             self._write("thermal_policy", THERMAL_POLICY["stock"])
             self._write("charge_speed", 0)
             self._write("input_limit", 0)
+            self._write("compute_budget", 100)
         except BackendError as error:
             self._emit(state="backend_error", reason=reason, error=str(error))
             raise
@@ -323,12 +336,23 @@ class PowerController:
         self.tier_state = {"skin": None, "battery": None}
         self.last_profile = None
         self.last_reason = reason
+        self.compute_budget_pct = 100
+        self.compute_budget_known = True
         self._emit(state="stock", reason=reason)
 
     def apply(self, profile: Profile, telemetry: Telemetry) -> None:
         if profile.name != self.last_profile:
             self.tier_state = {"skin": None, "battery": None}
             self.last_profile = profile.name
+        desired_budget = profile.compute_budget_pct if profile.compute_budget_pct is not None else 100
+        try:
+            if not self.compute_budget_known or desired_budget != self.compute_budget_pct:
+                self._write("compute_budget", desired_budget)
+                self.compute_budget_pct = desired_budget
+                self.compute_budget_known = True
+        except BackendError as error:
+            self._emit(state="backend_error", profile=profile.name, error=str(error))
+            raise
 
         if profile.mode == "kernel":
             try:
@@ -344,7 +368,8 @@ class PowerController:
             self.manual = False
             self.last_reason = "kernel_profile"
             self._emit(state="kernel", profile=profile.name, policy=profile.thermal_policy,
-                       speed_ma=profile.charge_speed_ma, input_ma=profile.input_limit_ma)
+                       speed_ma=profile.charge_speed_ma, input_ma=profile.input_limit_ma,
+                       compute_budget_pct=self.compute_budget_pct)
             return
 
         limits: List[int] = []
@@ -385,6 +410,7 @@ class PowerController:
         self.last_reason = "manual"
         self._emit(state="manual", profile=profile.name, fcc_ma=target,
                    input_ma=profile.input_limit_ma, heartbeat=token,
+                   compute_budget_pct=self.compute_budget_pct,
                    skin_temp_mc=telemetry.skin_temp_mc,
                    battery_temp_mc=telemetry.battery_temp_mc,
                    soc_pct=telemetry.soc_pct)

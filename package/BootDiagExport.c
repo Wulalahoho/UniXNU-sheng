@@ -1008,6 +1008,23 @@ static const char d_charge_heartbeat[] BDE_DC =
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_heartbeat, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_heartbeat, "I",
             d_charge_heartbeat);
 
+static int unixnu_compute_budget_pct SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_compute_budget_pct) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_compute_budget_pct, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_compute_budget_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_compute_budget_pct, (uint32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+static const char d_compute_budget[] BDE_DC =
+    "User compute budget percentage (100=stock ceiling, 50..99 lowers CPU/GPU peak); only an additional ceiling, all stock thermal/safety limits stay";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_compute_budget_pct, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_compute_budget_pct, "I",
+            d_compute_budget);
+
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   if (!&sheng_kb_backlight_level) return ENOTSUP;

@@ -1331,6 +1331,18 @@ void governorThread(void *, wait_result_t) {
                     if (want < prevWant || (want < cur[d] && curKHz > antiCap)) thermalUrgent = true;
                 }
             }
+            /* User compute budget: a ceiling after all stock thermal/safety caps.
+             * It is ignored at 100, cannot raise any limit, and keeps the same
+             * E-cluster floor/minimum-safe index as the stock governance path. */
+            const uint32_t computeBudgetPct = sheng_power_read_compute_budget_pct();
+            const uint32_t budgetCapKHz = sheng_compute_budget_cap_khz(l.khz[nonTurboMax], computeBudgetPct);
+            if (budgetCapKHz < l.khz[nonTurboMax]) {
+                const unsigned budgetMin = sheng_cpufreq_min_safe_index(l.khz, l.count, d, effEFloorKHz);
+                if (want > nonTurboMax) want = nonTurboMax;
+                while (want > budgetMin && l.khz[want] > budgetCapKHz) --want;
+                if (want < budgetMin) want = budgetMin;
+                if (cur[d] >= l.count || l.khz[cur[d]] > budgetCapKHz) thermalUrgent = true;
+            }
             if (want > cur[d]) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
