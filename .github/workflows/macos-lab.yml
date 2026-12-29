@@ -274,9 +274,17 @@ jobs:
         env:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
+          # A restored seed keeps its old APFS size. When an explicit fresh
+          # Data size is requested, discard that cache and let runtime.prepare
+          # create a new seed with UNIXNU_DATA_GIB before building the image.
+          if [ -n "$UNIXNU_DATA_GIB" ]; then
+            echo "Fresh Data seed requested: ${UNIXNU_DATA_GIB} GiB; discarding restored runtime/data.dbr"
+            rm -f "$WORK_DIR/runtime/data.dbr" "$WORK_DIR/runtime/inputs.json"
+          fi
           if [ '${{ inputs.root_storage }}' = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
           else
