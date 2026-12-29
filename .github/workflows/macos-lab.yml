@@ -297,10 +297,12 @@ jobs:
             test -f "$SEED"
             SEED_SHA=$(shasum -a 256 "$SEED" | awk '{print $1}')
             echo "Prepared fresh runtime Data seed (requested ${UNIXNU_DATA_GIB} GiB): sha256=$SEED_SHA"
-            if [ "$SEED_SHA" = "1df11b1ef52825553d0fc3afae8517d0d17dc289bc241a413f575a883172f91f" ]; then
-              echo "ERROR: stale 210 GiB seed survived cache invalidation; refusing to build/upload" >&2
-              exit 1
-            fi
+            case "$SEED_SHA" in
+              1df11b1ef52825553d0fc3afae8517d0d17dc289bc241a413f575a883172f91f|c59feab9e1f1144bffc9d6f802b7e0b1868860db56742395641029aa6f0d1fc5)
+                echo "ERROR: a known 210 GiB seed was produced or reused; refusing to build/upload" >&2
+                exit 1
+                ;;
+            esac
           fi
 
       - name: Build images
