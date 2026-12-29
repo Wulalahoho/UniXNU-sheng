@@ -30,7 +30,7 @@ on:
         type: string
         default: "macos-26"
       data_size_gib:
-        description: "Fresh Data container size in GiB for init_data (512GB sheng: 460; leaves root/guard/log reserve)"
+        description: "Explicit fresh Data container size in GiB (512GB sheng: 460). Creates a new seed and rejects cached/old ones."
         type: string
         default: "460"
       export_build_inputs:
@@ -281,9 +281,10 @@ jobs:
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           SEED="$WORK_DIR/runtime/data.dbr"
-          # A restored seed keeps its old APFS size. When an explicit fresh
-          # Data size is requested, discard that cache and let runtime.prepare
-          # create a new seed with UNIXNU_DATA_GIB before building the image.
+          # A restored seed keeps its old APFS size. Discard it first. The
+          # patched prepare-macos-install.py then reads UNIXNU_DATA_GIB,
+          # passes it explicitly to make-macos-data-seed.py --gib, and checks
+          # the generator's final "gib" report before any image compilation.
           if [ -n "$UNIXNU_DATA_GIB" ]; then
             echo "Fresh Data seed requested: ${UNIXNU_DATA_GIB} GiB; removing old cached seed at $SEED"
             rm -f "$SEED" "$WORK_DIR/runtime/inputs.json"
