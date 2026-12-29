@@ -855,6 +855,13 @@ revision = "a8baa50ca20fe4d87d15ebc0edb8ddfeca6071d7"
 command = "sysctl -n kern.unixnu_disp_diag"
 result = "Xiaomi Pad 6S Pro 12 GiB, macOS 27.3 26C5035r, in a build of an earlier main with the same wake code: touch works after a cold boot, and two display wakes found the scan stopped, reloaded the firmware and received touches again. Lid closing was not tested."
 
+
+[[area.evidence]]
+kind = "device"
+reference = "reports/hyperos3-official-coexistence-charge-20261228.md"
+command = "root getevent -lt with VK 75 disconnected, idle, typing and disconnected on official HyperOS OS3.0.306.0.WNXCNXM"
+result = "P1-P4 recorded 12,754-13,783 pen reports per run and no within-contact gap above 24.56 ms while the BLE keyboard was active. Raised capHistoryMaxGapNs from 25 to 40 ms and added 30 ms accepted / 60 ms rejected host regression."
+
 [[area]]
 id = "keyboard"
 status = "device-verified"
@@ -2078,6 +2085,34 @@ reference = "package/ShengSleep.cpp"
 revision = "7c485ee60c0c84b1e1d18d5a2df44dba04babfef"
 command = "python3 scripts/check-sheng-sleep-host.py && python3 scripts/check-panel-power-host.py && python3 scripts/check-power-policy-host.py && python3 scripts/check-sheng-dp-host.py"
 result = "Packed 64-bit generation/lid-intent CAS state, WillSleep gSource reset, post-wake bare lid reconciliation, abortable panel power with SHENG_PANEL_ERR_ABORTED (-1000) and half-rail cleanup, and hidden weak fallbacks placed below sleepWake() pass ASan/UBSan host tests (sleep 498 C + 32 integration, panel power 222 C/C++ + 30 abort checks, power policy 8441/44, DP wiring 302 C/C++). Not run on hardware from this branch."
+
+
+[[area.evidence]]
+kind = "device"
+reference = "reports/hyperos3-official-coexistence-charge-20261228.md"
+command = "root sysfs PD_PPS telemetry during official HyperOS OS3.0.306.0.WNXCNXM off/idle/high-load charging and mi_thermald decrypt.txt snapshots"
+result = "Off charging sustained about 54-62 W after suspend gaps; screen-on idle was about 38 W at 69-72% SOC. Game Turbo selected CLASS0/MGAME/TGAME; the existing ShengChargeThermal TGAME table matches the captured performance table."
+
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-sheng-pen-host.py, scripts/check-charge-thermal-host.py, scripts/check-power-policy-host.py, scripts/check-battery-host.py, scripts/check-sheng-touch-core-host.py"
+command = "package workflow host regressions after HyperOS reference update"
+result = "PASS: pen 9/9, charge-thermal 271, power-policy 8441+44, battery 16762, touch diag 100, NVT touch-core self-healing. These suites now run in the package workflow before the image build."
+
+
+[[area.evidence]]
+kind = "host"
+reference = "reports/sheng-power-policy-configuration-design.md"
+command = "python3 scripts/check-charge-thermal-host.py; python3 contrib/sheng-powerd/test_sheng_powerd.py"
+result = "Added SHENG_THERMAL_POLICY_MANUAL with a 5-tick heartbeat lease, zero-target rejection, hard-backstop coverage, and a JSON-curve user-space daemon prototype. PASS 271 charge-thermal checks and 16 policy/config unit tests."
+
+
+[[area.evidence]]
+kind = "host"
+reference = "scripts/check-power-budget-host.py"
+command = "python3 scripts/check-power-budget-host.py; python3 contrib/sheng-powerd/test_sheng_powerd.py"
+result = "Added kern.unixnu_compute_budget_pct (50..100, ceiling only) consumed after stock CPU and GPU caps. PASS 21 CPU ceiling/GPU OPP/safety-monotonicity checks and 16 config/controller tests."
 
 [[area]]
 id = "packaging"

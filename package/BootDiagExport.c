@@ -675,6 +675,21 @@ extern volatile uint32_t native_touch_frames __attribute__((weak_import));
 extern volatile int native_touch_error __attribute__((weak_import));
 extern volatile uint32_t native_touch_irq_stats[4] __attribute__((weak_import));
 extern volatile uint32_t native_touch_wake_diag[6] __attribute__((weak_import));
+extern size_t sheng_pen_diag_format(char *buf, size_t cap) __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_tip_down __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_tip_up __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_ble_stale_ms __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_tap_slop __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_str_min __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_lift_drop __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_pscale __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_tilt_scale __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_pmax __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_barrel_btns __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_hover_move __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_pre_anchor_str __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_filt_min_mhz __attribute__((weak_import));
+extern volatile uint32_t sheng_pen_filt_beta __attribute__((weak_import));
 extern volatile uint32_t native_touch_detect[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_filter[5] __attribute__((weak_import));
 extern uint32_t native_touch_pin_level(void) __attribute__((weak_import));
@@ -922,6 +937,94 @@ static const char d_charge_limit[] BDE_DC = "Opt-in battery charge limit percent
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_limit, "I",
             d_charge_limit);
 
+static int unixnu_charge_speed SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_speed_cap_ma) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_speed_cap_ma, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_charge_speed_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_charge_speed_cap_ma, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_charge_limit_refresh) sheng_battery_charge_limit_refresh();
+  return 0;
+}
+static const char d_charge_speed[] BDE_DC =
+    "Charging FCC ceiling in mA (0=automatic, 1000..22000); stock/relaxed policies cap automatically, performance uses it as target ceiling";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_speed, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_speed, "I",
+            d_charge_speed);
+
+static int unixnu_input_limit SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_input_limit_ma) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_input_limit_ma, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_input_limit_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_charge_input_limit_ma, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_charge_limit_refresh) sheng_battery_charge_limit_refresh();
+  return 0;
+}
+static const char d_input_limit[] BDE_DC =
+    "USB-C/PD input current limit in mA (0=firmware automatic, 500..5000); readback and firmware ACK are reported separately";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_input_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_input_limit, "I",
+            d_input_limit);
+
+static int unixnu_thermal_policy SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_thermal_policy) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_thermal_policy, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_charge_thermal_policy_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_charge_thermal_policy, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_charge_limit_refresh) sheng_battery_charge_limit_refresh();
+  return 0;
+}
+static const char d_thermal_policy[] BDE_DC =
+    "Charging thermal policy (0=stock, 1=relax skin tables by 3C, 2=performance/user FCC ceiling, 3=manual user-space lease; hardware safety backstops remain)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_thermal_policy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_thermal_policy, "I",
+            d_thermal_policy);
+
+static int unixnu_charge_heartbeat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_charge_manual_heartbeat) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_charge_manual_heartbeat, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0) return EINVAL;
+  __atomic_store_n(&sheng_charge_manual_heartbeat, (uint32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+static const char d_charge_heartbeat[] BDE_DC =
+    "Write-only-style lease token for thermal_policy=3; increment at least every 2 s. Missing 5 polling ticks falls back to stock; hard safety limits remain";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_heartbeat, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_heartbeat, "I",
+            d_charge_heartbeat);
+
+static int unixnu_compute_budget_pct SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_compute_budget_pct) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_compute_budget_pct, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_power_compute_budget_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_compute_budget_pct, (uint32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+static const char d_compute_budget[] BDE_DC =
+    "User compute budget percentage (100=stock ceiling, 50..99 lowers CPU/GPU peak); only an additional ceiling, all stock thermal/safety limits stay";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_compute_budget_pct, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_compute_budget_pct, "I",
+            d_compute_budget);
+
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   if (!&sheng_kb_backlight_level) return ENOTSUP;
@@ -956,11 +1059,64 @@ static const char d_led_mode[] BDE_DC = "Front privacy green LED mode (0=auto, 1
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_led_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_led_mode, "I",
             d_led_mode);
 
+static int unixnu_pen_sysctl_u32(struct sysctl_oid *oidp, struct sysctl_req *req,
+                                 volatile uint32_t *var, uint32_t minv, uint32_t maxv) {
+  if (!var) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(var, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < (int)minv || value > (int)maxv) return EINVAL;
+  __atomic_store_n(var, (uint32_t)value, __ATOMIC_RELEASE);
+  return 0;
+}
+#define UNIXNU_PEN_SYSCTL(oidname, var, minv, maxv, desc) \
+  static int oidname SYSCTL_HANDLER_ARGS { \
+    (void)arg1; (void)arg2; \
+    return unixnu_pen_sysctl_u32(oidp, req, &var, minv, maxv); \
+  } \
+  static const char d_##oidname[] BDE_DC = desc; \
+  SYSCTL_PROC(_kern, OID_AUTO, oidname, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, \
+              NULL, 0, oidname, "I", d_##oidname)
+UNIXNU_PEN_SYSCTL(unixnu_pen_tip_down, sheng_pen_tip_down, 0u, 4095u,
+                  "Stylus BLE tip-down threshold (0..4095)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_tip_up, sheng_pen_tip_up, 0u, 4095u,
+                  "Stylus BLE tip-up release hysteresis (0..4095)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_ble_stale_ms, sheng_pen_ble_stale_ms, 40u, 1000u,
+                  "Stylus held-contact BLE stale timeout ms (40..1000)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_tap_slop, sheng_pen_tap_slop, 0u, 200u,
+                  "Stylus click-anchor deadzone in 0.1-px units (0..200)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_str_min, sheng_pen_str_min, 0u, 10000u,
+                  "Stylus capacitive tipStrength contact floor (0=off, 0..10000)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_lift_drop, sheng_pen_lift_drop, 0u, 90u,
+                  "Stylus 2-frame fast-lift strength drop pct (0=off, 0..90)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_pscale, sheng_pen_pscale, 0u, 1u,
+                  "Stylus pressure scale mode (0=0..1 fixed, 1=0..65535 u16)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_tilt_scale, sheng_pen_tilt_scale, 0u, 2u,
+                  "Stylus tilt scale mode (0=norm, 1=deg, 2=s16)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_pmax, sheng_pen_pmax, 256u, 65535u,
+                  "Stylus full-scale BLE pressure max (256..65535)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_barrel_btns, sheng_pen_barrel_btns, 0u, 1u,
+                  "Stylus digitizer barrel button bits (0=off, 1=on)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_hover_move, sheng_pen_hover_move, 0u, 1u,
+                  "Stylus mid-air hover cursor movement (0=off, 1=on)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_pre_anchor_str, sheng_pen_pre_anchor_str, 0u, 10000u,
+                  "Stylus capacitive glass-contact pre-anchor floor (0=off, 0..10000)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_filt_min_mhz, sheng_pen_filt_min_mhz, 0u, 50000u,
+                  "Stylus One-Euro filter min cutoff in mHz (0=off, 0..50000)");
+UNIXNU_PEN_SYSCTL(unixnu_pen_filt_beta, sheng_pen_filt_beta, 0u, 10000u,
+                  "Stylus One-Euro filter velocity slope beta (0..10000)");
+#undef UNIXNU_PEN_SYSCTL
+
 static int unixnu_pm_settings SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   const uint32_t mode = sheng_power_read_mode();
   const uint32_t mask = sheng_power_read_settings();
   const uint32_t charge_limit = sheng_power_read_charge_limit();
+  const uint32_t charge_speed = sheng_power_read_charge_speed_ma();
+  const uint32_t input_limit = sheng_power_read_input_limit_ma();
+  const uint32_t thermal_policy = sheng_power_read_charge_thermal_policy();
   const uint32_t kb_bl = sheng_power_read_kb_backlight();
   const uint32_t led = sheng_power_read_led_mode();
   const uint32_t ac = (mask & SHENG_PM_BIT_AC_CONNECTED) ? 1u : 0u;
@@ -972,9 +1128,10 @@ static int unixnu_pm_settings SYSCTL_HANDLER_ARGS {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
   static const char f_pm[] BDE_DC =
-      "mode=%u mask=0x%x charge_limit=%u kb_bl=%u led=%u ac=%u panel_off=%u sleep=%u stage=%d cb=%d\n";
+      "mode=%u mask=0x%x charge_limit=%u charge_speed=%u input_limit=%u thermal_policy=%u kb_bl=%u led=%u ac=%u panel_off=%u sleep=%u stage=%d cb=%d\n";
   const int n = snprintf(text, sizeof text, f_pm,
-                         mode, mask, charge_limit, kb_bl, led, ac, panel_off, sleeping, stage, callbacks);
+                         mode, mask, charge_limit, charge_speed, input_limit, thermal_policy,
+                         kb_bl, led, ac, panel_off, sleeping, stage, callbacks);
 #pragma clang diagnostic pop
   if (n <= 0) return ENOTSUP;
   const size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
@@ -1683,6 +1840,14 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
            &native_touch_detect ? native_touch_detect[2] : 0u, &native_touch_filter ? native_touch_filter[3] : 0u,
            &native_touch_filter ? native_touch_filter[1] : 0u, &native_touch_filter ? native_touch_filter[2] : 0u,
            native_touch_pin_level ? native_touch_pin_level() : 2u);
+  }
+  if (&sheng_pen_diag_format) {
+    char prow[320];
+    prow[0] = '\0';
+    if (sheng_pen_diag_format(prow, sizeof prow) && prow[0]) {
+      static const char f_pen[] BL_DC_STR = "[pen] %s\n";
+      DD_PUT(f_pen, prow);
+    }
   }
 #pragma clang diagnostic pop
   text[len] = 0;

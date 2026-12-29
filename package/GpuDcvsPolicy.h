@@ -116,6 +116,23 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_make_config(
     return cfg;
 }
 
+/* User compute budget: a ceiling only, applied after stock thermal/power limits.
+ * 100 leaves the config untouched. 50..99 selects the highest discrete OPP that
+ * does not exceed that percentage of the top GPU clock, then honors the idle
+ * floor. It can only lower max_level and never raises any existing limit. */
+static inline void sheng_gpu_dcvs_apply_budget_pct(ShengGpuDcvsConfig *cfg, uint32_t budget_pct)
+{
+    if (!cfg || budget_pct >= 100u) return;
+    if (budget_pct < 50u) budget_pct = 50u;
+    const uint32_t ceiling_mhz = (uint32_t)(((uint64_t)sheng_gpu_mhz[SHENG_GPU_TOP] * budget_pct) / 100ull);
+    unsigned budget_level = 1u;
+    while (budget_level < SHENG_GPU_TOP && sheng_gpu_mhz[budget_level + 1u] <= ceiling_mhz)
+        ++budget_level;
+    if (budget_level < cfg->floor) budget_level = cfg->floor;
+    if (cfg->max_level > budget_level) cfg->max_level = budget_level;
+    if (cfg->active_floor > cfg->max_level) cfg->active_floor = cfg->max_level;
+}
+
 static inline void sheng_gpu_dcvs_set_display_wake_mode(ShengGpuDcvsConfig *cfg, unsigned mode)
 {
     if (!cfg) return;

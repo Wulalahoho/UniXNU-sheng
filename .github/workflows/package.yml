@@ -190,6 +190,25 @@ jobs:
           path: uefi-sheng
           submodules: false
 
+      - name: sheng pen host tests
+        working-directory: device
+        env:
+          SHENG_PEN_ENABLED: "1"
+        run: |
+          python3 scripts/check-sheng-pen-host.py
+
+      - name: sheng charging and touch host tests
+        working-directory: device
+        run: |
+          python3 scripts/check-charge-thermal-host.py
+          python3 scripts/check-power-policy-host.py
+          python3 scripts/check-power-budget-host.py
+          python3 scripts/check-battery-host.py
+          python3 scripts/check-touch-diag-export-host.py
+          python3 scripts/check-aks-diag-export-host.py
+          python3 scripts/check-sheng-touch-core-host.py
+          python3 contrib/sheng-powerd/test_sheng_powerd.py
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
@@ -291,6 +310,11 @@ jobs:
         id: data-cache
         if: steps.refs.outputs.uses_seed == 'true'
         with:
+          # This fork's known-good original Data seed (hash 1df11b1e…) was
+          # cached by the previous successful sheng macOS lab build on main.
+          # Reuse that read-only seed instead of creating or replacing Data.
+          restore-keys: |
+            sheng-macos27-nativemetal-v2-16k-macOS-
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json

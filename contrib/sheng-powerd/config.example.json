@@ -1,0 +1,38 @@
+{
+  "schema": "sheng-power-config/v1",
+  "poll_ms": 2000,
+  "active_profile": "stock",
+  "profiles": {
+    "stock": {
+      "mode": "kernel",
+      "thermal_policy": "stock"
+    },
+    "relaxed": {
+      "mode": "kernel",
+      "thermal_policy": "relax"
+    },
+    "custom-cool": {
+      "mode": "manual",
+      "compute_budget_pct": 80,
+      "max_fcc_ma": 20000,
+      "input_limit_ma": 0,
+      "hysteresis_mc": 500,
+      "skin_limit": [
+        { "up_to_mc": 33000, "limit_ma": 20000 },
+        { "up_to_mc": 35000, "limit_ma": 15000 },
+        { "up_to_mc": 38000, "limit_ma": 10000 },
+        { "up_to_mc": 40000, "limit_ma": 7000 },
+        { "up_to_mc": 42000, "limit_ma": 4000 },
+        { "up_to_mc": 44000, "limit_ma": 2000 },
+        { "up_to_mc": 150000, "limit_ma": 1000 }
+      ],
+      "battery_limit": [
+        { "up_to_mc": 38000, "limit_ma": 20000 },
+        { "up_to_mc": 40000, "limit_ma": 15000 },
+        { "up_to_mc": 42000, "limit_ma": 10000 },
+        { "up_to_mc": 44000, "limit_ma": 5000 },
+        { "up_to_mc": 150000, "limit_ma": 1000 }
+      ]
+    }
+  }
+}

@@ -3047,6 +3047,9 @@ void gpuDcvsThread(void *, wait_result_t) {
         const bool brightSaveOn = (&sheng_bright_save != nullptr &&
             __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE) != 0u);
         sheng_gpu_dcvs_apply_bright_save(&cfg, powerMode, panelOff, activeGpuRender, brightSaveOn);
+        /* User-space budget is a ceiling only; stock thermal/power caps above
+         * stay in force and this cannot lower the GPU below its idle floor. */
+        sheng_gpu_dcvs_apply_budget_pct(&cfg, sheng_power_read_compute_budget_pct());
         gDcvsDisplayWake = cfg.display_wake;
         if (active) {
             idleSince = t;

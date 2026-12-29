@@ -37,6 +37,9 @@ extern "C" {
 #include "ShengChargeAuth.h"
 #include "ShengChargeThermal.h"
 #include "ShengPowerPolicy.h"
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+#include "ShengPenPower.h"
+#endif
 #include "ThermalProbe.h"
 #include "ThermalPolicy.h"
 }
@@ -172,6 +175,53 @@ class ShengBattery : public IOPMPowerSource {
     uint32_t dpSwapSentGen = 0, dpSwapRetries = 0;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     int rootAcSent = -1;    // the AC state last sent to IOPMrootDomain, -1 until first known reading
+    ShengPenPower penPower = {};
+    IOTimerEventSource *penTimer = nullptr;
+    bool penPowerEnabled = false;
+    uint32_t penLastHall = 0xffffffffu;
+    static constexpr uint32_t kPenPollMs = 2000u, kPenRequestMs = 500u;
+    void publishPenState() {
+        OSDictionary *dict = OSDictionary::withCapacity(16);
+        if (!dict) return;
+        const auto putU32 = [&](const char *k, uint32_t v) {
+            OSNumber *n = OSNumber::withNumber((unsigned long long)v, 32);
+            if (n) { dict->setObject(k, n); n->release(); }
+        };
+        const auto putU64 = [&](const char *k, uint64_t v) {
+            OSNumber *n = OSNumber::withNumber((unsigned long long)v, 64);
+            if (n) { dict->setObject(k, n); n->release(); }
+        };
+        putU32("Version", 1u);
+        putU32("Sequence", penPower.sequence);
+        putU64("SampleTimeMs", penPower.sampled_ms);
+        putU32("ValidMask", penPower.valid);
+        putU32("Errors", penPower.errors);
+        putU32("LastResult", (uint32_t)penPower.last_result);
+        static const char *const kPenNames[PenPowerFields] = {
+            "PenMacLow", "PenMacHigh", "TxIout", "TxVout", "Soc",
+            "Hall3", "Hall4", "TxState", "PlaceError"
+        };
+        for (unsigned i = 0; i < PenPowerFields; ++i) {
+            if ((penPower.valid >> i) & 1u) putU32(kPenNames[i], penPower.value[i]);
+        }
+        setProperty("ShengPenState", dict);
+        dict->release();
+        const uint32_t hallBits = (((penPower.valid >> PenHall3) & 1u) ? (penPower.value[PenHall3] & 0xffffu) : 0xffffu) |
+            ((((penPower.valid >> PenHall4) & 1u) ? (penPower.value[PenHall4] & 0xffffu) : 0xffffu) << 16);
+        if (hallBits != penLastHall) {
+            penLastHall = hallBits;
+            messageClients(kIOMessageServicePropertyChange);
+        }
+    }
+    static void penAction(OSObject *owner, IOTimerEventSource *sender) {
+        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (!self || !self->wasUp || !self->penPowerEnabled) return;
+        if (!self->systemSleeping) {
+            pen_power_begin(&self->penPower, chargeNowMs());
+            self->pump();
+        }
+        sender->setTimeoutMS(kPenPollMs);
+    }
     IONotifier *sleepNotifier = nullptr;
     volatile uint32_t wakePending = 0, sleepPending = 0;
 
@@ -181,7 +231,7 @@ class ShengBattery : public IOPMPowerSource {
         if (message == kIOMessageSystemWillSleep) {
             __atomic_store_n(&self->sleepPending, 1u, __ATOMIC_RELEASE);
             self->inbox->interruptOccurred(nullptr, nullptr, 0);
-        } else if (message == kIOMessageSystemHasPoweredOn) {
+        } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
             __atomic_store_n(&self->wakePending, 1u, __ATOMIC_RELEASE);
             self->inbox->interruptOccurred(nullptr, nullptr, 0);
         }
@@ -456,11 +506,14 @@ class ShengBattery : public IOPMPowerSource {
         if (chargeThermal.active) flags |= 1u << 2;
         if (chargeThermal.sensor_fallback) flags |= 1u << 3;
         if (chargeThermal.usb_hot) flags |= 1u << 4;
+        if (chargeThermal.charger_hot) flags |= 1u << 5;
+        if (chargeThermal.manual_timed_out) flags |= 1u << 6;
         flags |= ((uint32_t)chargeThermal.profile & 0x3u) << 8;
         flags |= ((uint32_t)chargeThermal.jeita_tier & 0x3u) << 10;
         flags |= ((uint32_t)chargeThermal.applied_level & 0xfu) << 12;
         flags |= ((uint32_t)adc5ProbeCode & 0xfu) << 16;
         flags |= (lastBoardTherms.valid_mask & 0xffu) << 20;
+        flags |= ((uint32_t)chargeThermal.policy_mode & 0x3u) << 28;
         native_charge_thermal_stats[0] = (int32_t)flags;
         native_charge_thermal_stats[1] = chargeThermal.has_virtual ? chargeThermal.virtual_mc : -999999;
         native_charge_thermal_stats[2] = (lastBoardTherms.valid_mask & SHENG_ADC5_BIT_QUIET) ? lastBoardTherms.quiet_mc : -999999;
@@ -496,7 +549,7 @@ class ShengBattery : public IOPMPowerSource {
         }
     }
 
-    void stepChargeThermal(bool externalConnected) {
+    void stepChargeThermal(bool externalConnected, bool forcePanelOff = false) {
         if (!chargeThermalEnabled || !wasUp) return;
         const uint64_t now = chargeNowMs();
         const uint32_t dtMs = (lastCtMs != 0u && now >= lastCtMs)
@@ -510,6 +563,10 @@ class ShengBattery : public IOPMPowerSource {
         in.external = externalConnected ? 1u : 0u;
         in.dt_ms = dtMs;
         in.max_level = sheng_battmgr_thermal_level_max(&bm);
+        in.user_fcc_cap_ua = sheng_power_read_charge_speed_ma() * 1000u;
+        in.thermal_mode = (uint8_t)sheng_power_read_charge_thermal_policy();
+        in.manual_heartbeat = sheng_power_read_charge_manual_heartbeat();
+        sheng_battmgr_set_input_limit_ua(&bm, sheng_power_read_input_limit_ma() * 1000u);
 
         if (externalConnected) {
             ensureAdc5();
@@ -531,7 +588,8 @@ class ShengBattery : public IOPMPowerSource {
                     in.usb_valid = 1u;
                 }
             }
-            const bool panelOff = (&native_legacy_panel_off &&
+            const bool panelOff = forcePanelOff ||
+                                  (&native_legacy_panel_off &&
                                    __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
             in.panel_off = panelOff ? 1u : 0u;
             in.gpu_busy_pm = (&sheng_gpu_busy_pm != nullptr)
@@ -624,7 +682,11 @@ class ShengBattery : public IOPMPowerSource {
     void pump() {
         if (!wasUp) return;
         if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0 ||
-            bm.suspend_in_flight >= 0 || bm.thermal_in_flight >= 0 || bm.fcc_in_flight != 0u) return;
+            bm.suspend_in_flight >= 0 || bm.thermal_in_flight >= 0 || bm.fcc_in_flight != 0u ||
+            bm.input_limit_in_flight != 0u) return;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (penPowerEnabled && penPower.in_flight) return;
+#endif
         uint8_t out[SHENG_CHARGE_REQUEST_BYTES];
         uint32_t n = sheng_battmgr_next(&bm, out);
         if (!n) {
@@ -644,6 +706,16 @@ class ShengBattery : public IOPMPowerSource {
             const uint32_t delay = sheng_charge_auth_wait_ms(&auth, chargeNowMs());
             if (delay) authTimer->setTimeoutMS(delay);
         }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (!n && penPowerEnabled) {
+            n = pen_power_next(&penPower, out);
+            if (n) {
+                if (sheng_adsp_send(channel, out, n)) native_battery_stats[15] = native_battery_stats[15] + 1;
+                request->setTimeoutMS(kPenRequestMs);
+                return;
+            }
+        }
+#endif
         if (!n) return;
         if (sheng_adsp_send(channel, out, n)) native_battery_stats[15] = native_battery_stats[15] + 1;  // the timer skips the field
         request->setTimeoutMS(kRequestMs);
@@ -939,6 +1011,10 @@ class ShengBattery : public IOPMPowerSource {
                 self->lastChargeFaulted = false;
                 sheng_battmgr_init(&self->bm);
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                if (self->penTimer) self->penTimer->cancelTimeout();
+                if (self->penPowerEnabled) { pen_power_invalidate(&self->penPower); self->publishPenState(); }
+#endif
                 self->cableKnown = self->usbDisconnected = false;
                 self->bm.sdp_limit_ua = self->sdpLimit;
                 self->wasUp = false;
@@ -963,6 +1039,12 @@ class ShengBattery : public IOPMPowerSource {
                 if (qcom_ucsi_start && self->ucsiDelayMs) {self->ucsiPending = true; self->ucsiTimer->setTimeoutMS(self->ucsiDelayMs);}
                 else if (qcom_ucsi_start) self->ucsiSend(qcom_ucsi_start(self->ucsiOut));
                 sheng_battmgr_refresh(&self->bm, 1);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                if (self->penPowerEnabled && self->penTimer) {
+                    pen_power_begin(&self->penPower, chargeNowMs());
+                    self->penTimer->setTimeoutMS(kPenPollMs);
+                }
+#endif
                 self->pump();
                 self->refresh->setTimeoutMS(kRefreshMs);
             }
@@ -989,6 +1071,10 @@ class ShengBattery : public IOPMPowerSource {
                 self->lastChargeFaulted = false;
                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                if (self->penTimer) self->penTimer->cancelTimeout();
+                if (self->penPowerEnabled) { pen_power_invalidate(&self->penPower); self->publishPenState(); }
+#endif
                 self->cableKnown = self->usbDisconnected = false;
             }
         }
@@ -996,6 +1082,10 @@ class ShengBattery : public IOPMPowerSource {
         if (__atomic_exchange_n(&self->sleepPending, 0u, __ATOMIC_ACQ_REL)) {
             self->systemSleeping = true;
             self->updateChargeThermalTimer(false);
+            if (self->wasUp && self->chargeThermalEnabled && self->lastExternal == 1) {
+                self->stepChargeThermal(true, true);
+                self->pump();
+            }
         }
         if (__atomic_exchange_n(&self->wakePending, 0u, __ATOMIC_ACQ_REL)) {
             self->systemSleeping = false;
@@ -1070,6 +1160,17 @@ class ShengBattery : public IOPMPowerSource {
                 self->handle(BmAnswer);
                 continue;
             }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+            if (self->penPowerEnabled && self->penPower.in_flight) {
+                const int pr = pen_power_receive(&self->penPower, data, length, chargeNowMs());
+                if (pr) {
+                    self->request->cancelTimeout();
+                    if (pr == 2) self->publishPenState();
+                    self->pump();
+                    continue;
+                }
+            }
+#endif
             const bool onlineReply = self->bm.in_flight && self->bm.cursor == BmUsbOnline;
             const int result = sheng_battmgr_receive(&self->bm, data, length);
             if (onlineReply && (result == BmAnswer || result == BmCycleDone) && (self->bm.valid >> BmUsbOnline) & 1) {
@@ -1089,6 +1190,13 @@ class ShengBattery : public IOPMPowerSource {
         if (self->auth.pending) {
             sheng_charge_auth_timeout(&self->auth, chargeNowMs()); self->handle(BmAnswer); return;
         }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (self->penPowerEnabled && self->penPower.in_flight) {
+            if (pen_power_timeout(&self->penPower, chargeNowMs()) == 2) self->publishPenState();
+            self->pump();
+            return;
+        }
+#endif
         const uint32_t before = self->bm.cycles_done;
         sheng_battmgr_timeout(&self->bm);
         self->handle(self->bm.cycles_done != before ? BmCycleDone : BmAnswer);
@@ -1143,6 +1251,19 @@ public:
         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
         acDebounceTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::acDebounceAction);
         chargeThermalTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::chargeThermalAction);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        pen_power_init(&penPower);
+        uint32_t penArg = 0;
+        PE_parse_boot_argn("touch-pen", &penArg, sizeof penArg);
+        penPowerEnabled = (penArg >= 1u && penArg <= 6u);
+        if (penPowerEnabled) {
+            penTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::penAction);
+            if (!penTimer || loop->addEventSource(penTimer) != kIOReturnSuccess) {
+                OSSafeReleaseNULL(penTimer);
+                penPowerEnabled = false;
+            }
+        }
+#endif
         if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !panTimer || !dpSwapTimer || !authTimer ||
             !acDebounceTimer || !chargeThermalTimer ||
             loop->addEventSource(inbox) != kIOReturnSuccess ||

@@ -170,11 +170,30 @@ void sheng_battmgr_set_fcc_ua(ShengBattmgr *b, uint32_t fcc_ua)
     b->fcc_tries = 0;
 }
 
+void sheng_battmgr_set_input_limit_ua(ShengBattmgr *b, uint32_t input_limit_ua)
+{
+    if (!b) return;
+    if (input_limit_ua < SHENG_BATTMGR_INPUT_LIMIT_MIN_UA) input_limit_ua = 0u;
+    if (input_limit_ua > SHENG_BATTMGR_INPUT_LIMIT_MAX_UA) input_limit_ua = SHENG_BATTMGR_INPUT_LIMIT_MAX_UA;
+    if (b->input_limit_user_ua == input_limit_ua) return;
+    if (input_limit_ua != 0u && b->input_limit_user_ua == 0u &&
+        ((b->valid >> BmUsbLimit) & 1u) != 0u && b->value[BmUsbLimit] > 0) {
+        b->input_limit_auto_ua = (uint32_t)b->value[BmUsbLimit];
+    }
+    const uint32_t restore = b->input_limit_auto_ua;
+    b->input_limit_user_ua = input_limit_ua;
+    b->limit_due = 0u;  /* an explicit input policy supersedes a pending automatic SDP/CDP request */
+    b->input_limit_tries = 0u;
+    b->input_limit_verify = 0u;
+    b->input_limit_due = input_limit_ua ? input_limit_ua : restore;
+}
+
 int sheng_battmgr_busy(const ShengBattmgr *b)
 {
     if (!b) return 0;
     return b->in_flight || b->limit_in_flight || b->keyboard_in_flight >= 0 ||
-           b->suspend_in_flight >= 0 || b->thermal_in_flight >= 0 || b->fcc_in_flight != 0u;
+           b->suspend_in_flight >= 0 || b->thermal_in_flight >= 0 || b->fcc_in_flight != 0u ||
+           b->input_limit_in_flight != 0u;
 }
 
 uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES])
@@ -258,6 +277,16 @@ uint32_t sheng_battmgr_next(ShengBattmgr *b, uint8_t out[SHENG_BATTMGR_REQUEST_B
         b->fcc_tries++;
         return SHENG_BATTMGR_REQUEST_BYTES;
     }
+    if (b->input_limit_due) {
+        header(out, SHENG_BATTMGR_OP_USB_SET);
+        put32(out + 12, 0);
+        put32(out + 16, 5);  /* input current limit */
+        put32(out + 20, b->input_limit_due);
+        b->input_limit_in_flight = b->input_limit_due;
+        b->input_limit_due = 0;
+        b->input_limit_tries++;
+        return SHENG_BATTMGR_REQUEST_BYTES;
+    }
     if (b->limit_due) {
         header(out, SHENG_BATTMGR_OP_USB_SET);
         put32(out + 12, 0);
@@ -288,6 +317,8 @@ static uint32_t wanted_limit(const ShengBattmgr *b, int port)
  * (6..8) ports; otherwise prefer RealType over UsbAdapter/UsbType for SDP/CDP limits, up to 3 tries. */
 static void check_limit(ShengBattmgr *b)
 {
+    if (b->input_limit_user_ua != 0u || b->input_limit_due != 0u || b->input_limit_in_flight != 0u)
+        return;
     const int adap = (b->valid >> BmUsbAdapter) & 1u ? b->value[BmUsbAdapter] : 0;
     if (adap == 6 || adap == 7 || adap == 8) return;
     const int real_type = (b->valid >> BmRealType) & 1u ? b->value[BmRealType] : 0;
@@ -576,6 +607,14 @@ int sheng_battmgr_receive(ShengBattmgr *b, const uint8_t *data, uint32_t length)
         return BmIgnored;
     }
     if (opcode == SHENG_BATTMGR_OP_USB_SET) {
+        if (b->input_limit_in_flight && length >= 24 && le32(data + 12) == 5) {
+            b->input_limit_result = (int32_t)le32(data + 20);
+            if (!b->input_limit_result) b->input_limit_sets++;
+            b->input_limit_in_flight = 0;
+            b->input_limit_verify = 1u;
+            sheng_battmgr_refresh(b, 0);
+            return BmAnswer;
+        }
         if (!b->limit_in_flight || length < 24 || le32(data + 12) != 5) {b->ignored++; return BmIgnored;}
         b->limit_result = (int32_t)le32(data + 20);
         if (!b->limit_result) b->limit_sets++;
@@ -594,6 +633,21 @@ int sheng_battmgr_receive(ShengBattmgr *b, const uint8_t *data, uint32_t length)
         b->value[b->cursor] = (int32_t)value;
         b->valid |= UINT64_C(1) << b->cursor;
         b->charge_known |= (UINT64_C(1) << b->cursor) & ((UINT64_C(1) << BmStatus) | (UINT64_C(1) << BmUsbOnline));
+        if (b->cursor == BmUsbLimit) {
+            if (b->input_limit_verify) {
+                b->input_limit_verify = 0u;
+                const uint32_t target = b->input_limit_user_ua ? b->input_limit_user_ua : b->input_limit_auto_ua;
+                const uint32_t diff = (uint32_t)value >= target ? (uint32_t)value - target : target - (uint32_t)value;
+                if (target != 0u && diff > 100000u && b->input_limit_tries < 3u) {
+                    b->input_limit_due = target;
+                } else if (b->input_limit_user_ua == 0u) {
+                    b->input_limit_auto_ua = (uint32_t)value;
+                }
+            } else if (b->input_limit_user_ua == 0u && b->input_limit_due == 0u &&
+                       b->input_limit_in_flight == 0u) {
+                b->input_limit_auto_ua = (uint32_t)value;
+            }
+        }
     }
     advance(b);
     return finish(b) ? BmCycleDone : BmAnswer;
