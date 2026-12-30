@@ -287,9 +287,22 @@ jobs:
           path: UniXNU/.cache/apple-auth-deps
           key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
 
+      # Build-only injection of this installation's ORIGINAL 460 GiB seed.
+      # It was produced by official make-macos-data-seed and preserved by the
+      # successful full-install build. No kernel or driver source is changed.
+      - name: restore original 460GiB installation seed
+        if: steps.refs.outputs.uses_seed == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: sheng-macos27-nativemetal-v2-16k-macOS-52522635372
+          fail-on-cache-miss: true
+
       - uses: actions/cache/restore@v4
         id: data-cache
-        if: steps.refs.outputs.uses_seed == 'true'
+        if: false
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
@@ -324,6 +337,21 @@ jobs:
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
 
+      - name: verify original 460GiB installation seed was restored unchanged
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib
+          p = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
+          data = p.read_bytes()
+          got = hashlib.sha256(data).hexdigest()
+          expected = 'b16f7e952db162ee8cc10aaf7449054650695d411c69bda77dca8afb721b3462'
+          print(f'Preserved seed bytes={len(data)} sha256={got}')
+          if len(data) != 21827728 or got != expected:
+              raise SystemExit('Refusing to build: restored seed is not the existing 460 GiB installation identity')
+          PY
+
       - name: package
         working-directory: device
         env:
@@ -355,7 +383,7 @@ jobs:
           scripts/package.sh "${args[@]}"
 
       - uses: actions/cache/save@v4
-        if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        if: false
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
